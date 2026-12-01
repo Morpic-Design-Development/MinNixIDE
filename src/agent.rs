@@ -172,9 +172,7 @@ impl Agent {
         if summary.is_empty() {
             bail!("เซิร์ฟเวอร์ส่งสรุปว่างเปล่า (empty summary)");
         }
-        let kept = self.history.split_off(cut);
-        self.history = vec![context::summary_message(&summary)];
-        self.history.extend(kept);
+        self.history = context::rebuild(std::mem::take(&mut self.history), cut, &summary);
         self.ctx.compacted += 1;
         self.ctx.used = Some(context::estimate_tokens(&self.history));
         self.safe_len = self.history.len();

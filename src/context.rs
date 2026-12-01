@@ -120,6 +120,17 @@ pub fn summary_message(summary: &str) -> Message {
     Message::user(format!("{SUMMARY_PREFIX}\n{summary}"))
 }
 
+pub fn rebuild(mut history: Vec<Message>, cut: usize, summary: &str) -> Vec<Message> {
+    let last_user = history.iter().rposition(|m| m.role == "user" && !is_summary(m));
+    let kept = history.split_off(cut);
+    let mut out = vec![summary_message(summary)];
+    if let Some(i) = last_user.filter(|&i| i < cut) {
+        out.push(history[i].clone());
+    }
+    out.extend(kept);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,6 +198,34 @@ mod tests {
         h.push(Message::assistant("done".into(), vec![]));
         let cut = split_point(&h).unwrap();
         assert_valid_split(&h, cut);
+    }
+
+    #[test]
+    fn rebuild_keeps_latest_user_ask_when_cut_passes_it() {
+        let mut h = vec![Message::user("big task")];
+        for n in 0..5 {
+            let c = call(&format!("c{n}"));
+            h.push(Message::assistant(String::new(), vec![c.clone()]));
+            h.push(Message::tool(&c.id, "r".into()));
+        }
+        let cut = split_point(&h).unwrap();
+        assert!(cut > 0);
+        let out = rebuild(h.clone(), cut, "sum");
+        assert!(is_summary(&out[0]));
+        assert_eq!(out[1].content.as_deref(), Some("big task"));
+        assert_eq!(out.len(), 2 + h.len() - cut);
+    }
+
+    #[test]
+    fn rebuild_does_not_duplicate_user_ask_that_is_kept() {
+        let mut h = Vec::new();
+        for n in 0..4 {
+            turn(&mut h, n, 1);
+        }
+        let cut = split_point(&h).unwrap();
+        let out = rebuild(h.clone(), cut, "sum");
+        assert_eq!(out.len(), 1 + h.len() - cut);
+        assert_eq!(out.iter().filter(|m| m.content.as_deref() == Some("ask 3")).count(), 1);
     }
 
     #[test]
