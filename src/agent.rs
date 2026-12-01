@@ -1,0 +1,240 @@
+use crate::api::{ApiError, ChatResponse, Client, Delta};
+use crate::context::{self, ContextState};
+use crate::message::{Message, ToolCall};
+use crate::permissions::{Action, Permissions, Verdict};
+use crate::tools::{self, Workspace};
+use crate::ui::{self, Choice};
+use anyhow::{anyhow, bail, Result};
+use serde_json::{json, Value};
+use std::io::Write;
+
+pub const MAX_ROUNDS: usize = 40;
+const DENIED: &str = "error: the user denied this action. Do not retry it; ask the user what to do instead.";
+const DENIED_ONE_SHOT: &str =
+    "error: denied because this is non-interactive mode; the user must pass --allow-edits or --allow-shell.";
+
+pub struct Agent {
+    client: Client,
+    ws: Workspace,
+    perms: Permissions,
+    history: Vec<Message>,
+    ctx: ContextState,
+    system: String,
+    tools: Vec<Value>,
+    model: Option<String>,
+    effort: Option<String>,
+    safe_len: usize,
+}
+
+impl Agent {
+    pub async fn new(client: Client, ws: Workspace, perms: Permissions, effort: Option<String>) -> Result<Self> {
+        let wanted = std::env::var("MINNIX_MODEL").ok().filter(|m| !m.trim().is_empty());
+        let (model, limit) = match client.models().await {
+            Ok(models) => {
+                let chosen = match &wanted {
+                    Some(id) => models.iter().find(|m| &m.id == id),
+                    None => models.iter().find(|m| m.available).or_else(|| models.first()),
+                };
+                (
+                    chosen.map(|m| m.id.clone()).or(wanted),
+                    chosen.and_then(|m| m.context_limit).unwrap_or(context::DEFAULT_LIMIT),
+                )
+            }
+            Err(e @ (ApiError::Unauthorized | ApiError::NoAccess(_))) => return Err(e.into()),
+            Err(e) => {
+                ui::info(&format!("ดึงรายการโมเดลไม่ได้ ({e}) ใช้ค่าเริ่มต้น {} โทเคน", context::DEFAULT_LIMIT));
+                (wanted, context::DEFAULT_LIMIT)
+            }
+        };
+        let system = crate::prompt::system_prompt(ws.root());
+        Ok(Agent {
+            client,
+            ws,
+            perms,
+            history: Vec::new(),
+            ctx: ContextState::new(limit),
+            system,
+            tools: tools::definitions(),
+            model,
+            effort,
+            safe_len: 0,
+        })
+    }
+
+    pub fn root_display(&self) -> String {
+        self.ws.root().display().to_string()
+    }
+
+    pub async fn run_turn(&mut self, input: &str) -> Result<bool> {
+        self.history.push(Message::user(input));
+        self.safe_len = self.history.len();
+        let outcome = tokio::select! {
+            r = self.drive() => Some(r),
+            _ = tokio::signal::ctrl_c() => None,
+        };
+        match outcome {
+            Some(r) => r.map(|_| false),
+            None => {
+                self.history.truncate(self.safe_len);
+                eprintln!();
+                ui::info("ยกเลิกรอบนี้แล้ว (cancelled)");
+                Ok(true)
+            }
+        }
+    }
+
+    async fn drive(&mut self) -> Result<()> {
+        for _ in 0..MAX_ROUNDS {
+            let resp = self.complete().await?;
+            if let Some(total) = resp.usage_total {
+                self.ctx.used = Some(total);
+            }
+            ui::status(&self.ctx.status_line());
+            if resp.content.is_empty() && resp.tool_calls.is_empty() {
+                ui::info("(โมเดลไม่ได้ตอบอะไร / empty response)");
+                return Ok(());
+            }
+            let calls = resp.tool_calls.clone();
+            self.history.push(Message::assistant(resp.content, resp.tool_calls));
+            if calls.is_empty() {
+                self.safe_len = self.history.len();
+                return Ok(());
+            }
+            for call in &calls {
+                let out = self.run_tool(call).await;
+                self.history.push(Message::tool(&call.id, out));
+            }
+            self.safe_len = self.history.len();
+        }
+        ui::error(&format!("ครบ {MAX_ROUNDS} รอบแล้ว หยุดเพื่อความปลอดภัย พิมพ์ต่อได้เลย (round cap reached)"));
+        Ok(())
+    }
+
+    async fn complete(&mut self) -> Result<ChatResponse> {
+        if self.ctx.should_compact() {
+            ui::info("บริบทเกือบเต็ม กำลังสรุปประวัติเก่า...");
+            if let Err(e) = self.compact().await {
+                ui::info(&format!("สรุปอัตโนมัติไม่สำเร็จ: {e:#}"));
+            }
+        }
+        self.safe_len = self.history.len();
+        match self.send().await {
+            Err(ApiError::ContextLength) => {
+                ui::info("เซิร์ฟเวอร์แจ้งบริบทเต็ม กำลังสรุปประวัติเก่าแล้วลองใหม่...");
+                self.compact().await?;
+                self.safe_len = self.history.len();
+                Ok(self.send().await?)
+            }
+            other => Ok(other?),
+        }
+    }
+
+    async fn send(&self) -> Result<ChatResponse, ApiError> {
+        let mut messages = Vec::with_capacity(self.history.len() + 1);
+        messages.push(Message::system(self.system.clone()));
+        messages.extend(self.history.iter().cloned());
+        let mut thinking_shown = false;
+        let mut printed = false;
+        let mut ends_with_newline = true;
+        let mut on_delta = |d: &Delta| match d {
+            Delta::Reasoning => {
+                if !thinking_shown {
+                    thinking_shown = true;
+                    ui::thinking();
+                }
+            }
+            Delta::Text(t) => {
+                printed = true;
+                ends_with_newline = t.ends_with('\n');
+                print!("{t}");
+                let _ = std::io::stdout().flush();
+            }
+        };
+        let resp = self
+            .client
+            .chat_stream(self.model.as_deref(), &messages, &self.tools, self.effort.as_deref(), &mut on_delta)
+            .await?;
+        if printed && !ends_with_newline {
+            println!();
+        }
+        Ok(resp)
+    }
+
+    pub async fn compact(&mut self) -> Result<()> {
+        let cut = context::split_point(&self.history)
+            .ok_or_else(|| anyhow!("ยังไม่มีประวัติเก่าพอให้สรุป (nothing to compact)"))?;
+        let transcript = context::transcript(&self.history[..cut], (self.ctx.limit / 2) as usize);
+        let request = [
+            Message::system(context::SUMMARY_SYSTEM),
+            Message::user(context::summary_request(&transcript)),
+        ];
+        let summary = self.client.chat_once(self.model.as_deref(), &request, 1024).await?;
+        if summary.is_empty() {
+            bail!("เซิร์ฟเวอร์ส่งสรุปว่างเปล่า (empty summary)");
+        }
+        let kept = self.history.split_off(cut);
+        self.history = vec![context::summary_message(&summary)];
+        self.history.extend(kept);
+        self.ctx.compacted += 1;
+        self.ctx.used = Some(context::estimate_tokens(&self.history));
+        self.safe_len = self.history.len();
+        Ok(())
+    }
+
+    pub fn clear(&mut self) {
+        self.history.clear();
+        self.ctx.used = None;
+        self.ctx.compacted = 0;
+        self.safe_len = 0;
+    }
+
+    pub fn context_report(&self) -> String {
+        let compacted = if self.ctx.compacted == 0 {
+            "ยังไม่เคยสรุป".to_string()
+        } else {
+            format!("สรุปแล้ว {} ครั้ง", self.ctx.compacted)
+        };
+        format!("{} · {} ข้อความ · {compacted}", self.ctx.status_line(), self.history.len())
+    }
+
+    async fn run_tool(&mut self, call: &ToolCall) -> String {
+        let name = call.function.name.as_str();
+        if !tools::is_known(name) {
+            return format!("error: unknown tool: {name}");
+        }
+        let raw = call.function.arguments.trim();
+        let args: Value = if raw.is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_str(raw) {
+                Ok(v) => v,
+                Err(e) => return format!("error: arguments are not valid JSON: {e}"),
+            }
+        };
+        ui::tool_line(name, &args);
+        let action = match name {
+            "edit_file" | "write_file" => Some(Action::Edit),
+            "run_shell" => match tools::shell::command_of(&args) {
+                Some(cmd) => Some(Action::Shell(cmd)),
+                None => return "error: missing command".into(),
+            },
+            _ => None,
+        };
+        if let Some(action) = action {
+            let preview = match tools::preview(&self.ws, name, &args) {
+                Ok(p) => p,
+                Err(e) => return format!("error: {e}"),
+            };
+            match self.perms.verdict(&action) {
+                Verdict::Allow => {}
+                Verdict::Deny => return DENIED_ONE_SHOT.into(),
+                Verdict::Ask => match tokio::task::block_in_place(|| ui::ask(&preview, &action)) {
+                    Choice::Yes => {}
+                    Choice::Always => self.perms.grant_session(&action),
+                    Choice::No => return DENIED.into(),
+                },
+            }
+        }
+        tools::execute(&self.ws, name, &args).await
+    }
+}
