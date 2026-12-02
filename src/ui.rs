@@ -1,4 +1,5 @@
 use crate::permissions::Action;
+use crate::sink::Event;
 use crate::tools::Preview;
 use crossterm::style::Stylize;
 use std::io::{BufRead, Write};
@@ -18,15 +19,35 @@ pub fn error(msg: &str) {
     eprintln!("{} {}", "ผิดพลาด:".red().bold(), msg);
 }
 
-pub fn status(msg: &str) {
-    eprintln!("{}", msg.dim());
+pub fn render_plain(event: Event) {
+    match event {
+        Event::Info(m) => info(&m),
+        Event::Error(m) => error(&m),
+        Event::Line(m) => println!("{m}"),
+        Event::Thinking => eprintln!("{}", "กำลังคิด...".dim()),
+        Event::Text(t) => {
+            print!("{t}");
+            let _ = std::io::stdout().flush();
+        }
+        Event::TextEnd { newline } => {
+            if newline {
+                println!();
+            }
+        }
+        Event::Tool { name, summary } => {
+            let short: String = summary.chars().take(80).collect();
+            eprintln!("{} {}({})", "●".cyan(), name.bold(), short);
+        }
+        Event::Context { used, limit } => eprintln!("{}", crate::context::status_line(used, limit).dim()),
+        Event::Cancelled => {
+            eprintln!();
+            info("ยกเลิกรอบนี้แล้ว (cancelled)");
+        }
+        Event::ToolDone | Event::Ask { .. } | Event::Confirm { .. } => {}
+    }
 }
 
-pub fn thinking() {
-    eprintln!("{}", "กำลังคิด...".dim());
-}
-
-fn tool_summary(args: &serde_json::Value) -> String {
+pub fn tool_summary(args: &serde_json::Value) -> String {
     let Some(o) = args.as_object() else {
         return String::new();
     };
@@ -37,11 +58,6 @@ fn tool_summary(args: &serde_json::Value) -> String {
         .find_map(|v| v.as_str())
         .map(|s| s.replace('\n', " "))
         .unwrap_or_default()
-}
-
-pub fn tool_line(name: &str, args: &serde_json::Value) {
-    let short: String = tool_summary(args).chars().take(80).collect();
-    eprintln!("{} {}({})", "●".cyan(), name.bold(), short);
 }
 
 pub enum Choice {
@@ -61,10 +77,7 @@ pub fn ask(preview: &Preview, action: &Action) -> Choice {
             eprintln!("  {line}");
         }
     }
-    let scope = match action {
-        Action::Edit => "a = อนุญาตแก้ไฟล์ทั้งหมดใน session นี้",
-        Action::Shell(_) => "a = อนุญาตคำสั่งนี้ตลอด session",
-    };
+    let scope = scope_label(action);
     loop {
         eprint!("{} ", format!("อนุญาตไหม? [y]ครั้งนี้ / [n]ไม่ / [{scope}]").as_str().yellow());
         let _ = std::io::stderr().flush();
@@ -82,6 +95,13 @@ pub fn ask(preview: &Preview, action: &Action) -> Choice {
     }
 }
 
+pub fn scope_label(action: &Action) -> &'static str {
+    match action {
+        Action::Edit => "a = อนุญาตแก้ไฟล์ทั้งหมดใน session นี้",
+        Action::Shell(_) => "a = อนุญาตคำสั่งนี้ตลอด session",
+    }
+}
+
 pub fn confirm(question: &str) -> bool {
     eprint!("{} ", format!("{question} [y/N]").as_str().yellow());
     let _ = std::io::stderr().flush();
@@ -92,16 +112,28 @@ pub fn confirm(question: &str) -> bool {
     }
 }
 
-pub fn help() {
-    println!("คำสั่ง / commands:");
-    println!("  /context   แสดงการใช้บริบท / show context usage");
-    println!("  /compact   สรุปประวัติเก่าเดี๋ยวนี้ / summarise old history now");
-    println!("  /clear     เริ่มแชตใหม่ (ของเก่ายังเก็บไว้) / start a new chat (old one stays saved)");
-    println!("  /history   รายการแชตที่บันทึกในโฟลเดอร์นี้ / list saved chats in this folder");
-    println!("  /delete <id|all>  ลบแชตที่บันทึกไว้ / delete a saved chat (or all of them)");
-    println!("  /help      ข้อความนี้ / this help");
-    println!("  /exit      ออก / quit");
-    println!("Ctrl+C ยกเลิกรอบปัจจุบัน / cancels the current turn");
+pub fn help_lines(tui: bool) -> Vec<&'static str> {
+    let mut lines = vec![
+        "คำสั่ง / commands:",
+        "  /context   แสดงการใช้บริบท / show context usage",
+        "  /compact   สรุปประวัติเก่าเดี๋ยวนี้ / summarise old history now",
+        "  /clear     เริ่มแชตใหม่ (ของเก่ายังเก็บไว้) / start a new chat (old one stays saved)",
+        "  /history   รายการแชตที่บันทึกในโฟลเดอร์นี้ / list saved chats in this folder",
+        "  /delete <id|all>  ลบแชตที่บันทึกไว้ / delete a saved chat (or all of them)",
+        "  /help      ข้อความนี้ / this help",
+        "  /exit      ออก / quit",
+    ];
+    if tui {
+        lines.extend([
+            "Enter ส่ง · Shift+Enter / Alt+Enter / Ctrl+J ขึ้นบรรทัดใหม่ / newline",
+            "PageUp/PageDown หรือเมาส์วีล เลื่อนแชต / scroll chat",
+            "Esc หรือ Ctrl+C ยกเลิกรอบปัจจุบัน / interrupt the current turn",
+            "Ctrl+C หรือ Ctrl+D ตอนช่องพิมพ์ว่าง = ออก / exit when the input is empty",
+        ]);
+    } else {
+        lines.push("Ctrl+C ยกเลิกรอบปัจจุบัน / cancels the current turn");
+    }
+    lines
 }
 
 #[cfg(test)]

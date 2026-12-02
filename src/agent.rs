@@ -4,10 +4,10 @@ use crate::message::{Message, ToolCall};
 use crate::permissions::{Action, Permissions, Verdict};
 use crate::session::{Entry, Session, Store};
 use crate::tools::{self, Workspace};
+use crate::sink::{Event, Sink};
 use crate::ui::{self, Choice};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
-use std::io::Write;
 
 pub const MAX_ROUNDS: usize = 40;
 const DENIED: &str = "error: the user denied this action. Do not retry it; ask the user what to do instead.";
@@ -27,6 +27,7 @@ pub struct Agent {
     safe_len: usize,
     store: Option<Store>,
     session: Option<Session>,
+    sink: Sink,
 }
 
 impl Agent {
@@ -36,6 +37,7 @@ impl Agent {
         perms: Permissions,
         effort: Option<String>,
         store: Option<Store>,
+        sink: Sink,
     ) -> Result<Self> {
         let wanted = std::env::var("MINNIX_MODEL").ok().filter(|m| !m.trim().is_empty());
         let (model, limit) = match client.models().await {
@@ -51,7 +53,7 @@ impl Agent {
             }
             Err(e @ (ApiError::Unauthorized | ApiError::NoAccess(_))) => return Err(e.into()),
             Err(e) => {
-                ui::info(&format!("ดึงรายการโมเดลไม่ได้ ({e}) ใช้ค่าเริ่มต้น {} โทเคน", context::DEFAULT_LIMIT));
+                sink.info(format!("ดึงรายการโมเดลไม่ได้ ({e}) ใช้ค่าเริ่มต้น {} โทเคน", context::DEFAULT_LIMIT));
                 (wanted, context::DEFAULT_LIMIT)
             }
         };
@@ -69,7 +71,20 @@ impl Agent {
             safe_len: 0,
             store,
             session: None,
+            sink,
         })
+    }
+
+    pub fn sink(&self) -> Sink {
+        self.sink.clone()
+    }
+
+    pub fn model_label(&self) -> String {
+        self.model.clone().unwrap_or_else(|| "Auto".to_string())
+    }
+
+    pub fn context_usage(&self) -> (u64, u64) {
+        (self.ctx.used.unwrap_or(0), self.ctx.limit)
     }
 
     pub fn root_display(&self) -> String {
@@ -88,7 +103,7 @@ impl Agent {
         let root = self.ws.root();
         let session = self.session.get_or_insert_with(|| Session::new(store, root));
         if let Err(e) = store.save(root, session, &self.history) {
-            ui::info(&format!("บันทึกประวัติไม่สำเร็จ: {e:#}"));
+            self.sink.info(format!("บันทึกประวัติไม่สำเร็จ: {e:#}"));
         }
     }
 
@@ -138,9 +153,10 @@ impl Agent {
     pub async fn run_turn(&mut self, input: &str) -> Result<bool> {
         self.history.push(Message::user(input));
         self.safe_len = self.history.len();
+        let sink = self.sink.clone();
         let outcome = tokio::select! {
             r = self.drive() => Some(r),
-            _ = tokio::signal::ctrl_c() => None,
+            _ = sink.cancelled() => None,
         };
         if outcome.is_none() {
             self.history.truncate(self.safe_len);
@@ -149,8 +165,7 @@ impl Agent {
         match outcome {
             Some(r) => r.map(|_| false),
             None => {
-                eprintln!();
-                ui::info("ยกเลิกรอบนี้แล้ว (cancelled)");
+                self.sink.emit(Event::Cancelled);
                 Ok(true)
             }
         }
@@ -162,9 +177,10 @@ impl Agent {
             if let Some(total) = resp.usage_total {
                 self.ctx.used = Some(total);
             }
-            ui::status(&self.ctx.status_line());
+            let (used, limit) = self.context_usage();
+            self.sink.emit(Event::Context { used, limit });
             if resp.content.is_empty() && resp.tool_calls.is_empty() {
-                ui::info("(โมเดลไม่ได้ตอบอะไร / empty response)");
+                self.sink.info("(โมเดลไม่ได้ตอบอะไร / empty response)");
                 return Ok(());
             }
             let calls = resp.tool_calls.clone();
@@ -175,25 +191,26 @@ impl Agent {
             }
             for call in &calls {
                 let out = self.run_tool(call).await;
+                self.sink.emit(Event::ToolDone);
                 self.history.push(Message::tool(&call.id, out));
             }
             self.safe_len = self.history.len();
         }
-        ui::error(&format!("ครบ {MAX_ROUNDS} รอบแล้ว หยุดเพื่อความปลอดภัย พิมพ์ต่อได้เลย (round cap reached)"));
+        self.sink.error(format!("ครบ {MAX_ROUNDS} รอบแล้ว หยุดเพื่อความปลอดภัย พิมพ์ต่อได้เลย (round cap reached)"));
         Ok(())
     }
 
     async fn complete(&mut self) -> Result<ChatResponse> {
         if self.ctx.should_compact() {
-            ui::info("บริบทเกือบเต็ม กำลังสรุปประวัติเก่า...");
+            self.sink.info("บริบทเกือบเต็ม กำลังสรุปประวัติเก่า...");
             if let Err(e) = self.compact().await {
-                ui::info(&format!("สรุปอัตโนมัติไม่สำเร็จ: {e:#}"));
+                self.sink.info(format!("สรุปอัตโนมัติไม่สำเร็จ: {e:#}"));
             }
         }
         self.safe_len = self.history.len();
         match self.send().await {
             Err(ApiError::ContextLength) => {
-                ui::info("เซิร์ฟเวอร์แจ้งบริบทเต็ม กำลังสรุปประวัติเก่าแล้วลองใหม่...");
+                self.sink.info("เซิร์ฟเวอร์แจ้งบริบทเต็ม กำลังสรุปประวัติเก่าแล้วลองใหม่...");
                 self.compact().await?;
                 self.safe_len = self.history.len();
                 Ok(self.send().await?)
@@ -209,26 +226,26 @@ impl Agent {
         let mut thinking_shown = false;
         let mut printed = false;
         let mut ends_with_newline = true;
+        let sink = &self.sink;
         let mut on_delta = |d: &Delta| match d {
             Delta::Reasoning => {
                 if !thinking_shown {
                     thinking_shown = true;
-                    ui::thinking();
+                    sink.emit(Event::Thinking);
                 }
             }
             Delta::Text(t) => {
                 printed = true;
                 ends_with_newline = t.ends_with('\n');
-                print!("{t}");
-                let _ = std::io::stdout().flush();
+                sink.emit(Event::Text(t.clone()));
             }
         };
         let resp = self
             .client
             .chat_stream(self.model.as_deref(), &messages, &self.tools, self.effort.as_deref(), &mut on_delta)
             .await?;
-        if printed && !ends_with_newline {
-            println!();
+        if printed {
+            self.sink.emit(Event::TextEnd { newline: !ends_with_newline });
         }
         Ok(resp)
     }
@@ -284,7 +301,7 @@ impl Agent {
                 Err(e) => return format!("error: arguments are not valid JSON: {e}"),
             }
         };
-        ui::tool_line(name, &args);
+        self.sink.emit(Event::Tool { name: name.to_string(), summary: ui::tool_summary(&args) });
         let action = match name {
             "edit_file" | "write_file" => Some(Action::Edit),
             "run_shell" => match tools::shell::command_of(&args) {
@@ -301,7 +318,7 @@ impl Agent {
             match self.perms.verdict(&action) {
                 Verdict::Allow => {}
                 Verdict::Deny => return DENIED_ONE_SHOT.into(),
-                Verdict::Ask => match tokio::task::block_in_place(|| ui::ask(&preview, &action)) {
+                Verdict::Ask => match self.sink.ask(&preview, &action).await {
                     Choice::Yes => {}
                     Choice::Always => self.perms.grant_session(&action),
                     Choice::No => return DENIED.into(),

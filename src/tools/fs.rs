@@ -7,6 +7,7 @@ const MAX_READ_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_LIST_ENTRIES: usize = 500;
 const PREVIEW_LINES: usize = 12;
 
+#[derive(Clone)]
 pub struct Preview {
     pub title: String,
     pub lines: Vec<String>,

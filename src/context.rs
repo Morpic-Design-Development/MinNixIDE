@@ -35,8 +35,12 @@ pub fn fmt_tokens(n: u64) -> String {
     }
 }
 
+pub fn percent(used: u64, limit: u64) -> u64 {
+    (used as f64 * 100.0 / limit.max(1) as f64).round() as u64
+}
+
 pub fn status_line(used: u64, limit: u64) -> String {
-    let pct = (used as f64 * 100.0 / limit.max(1) as f64).round() as u64;
+    let pct = percent(used, limit);
     format!("บริบท {pct}% · {} / {}", fmt_tokens(used), fmt_tokens(limit))
 }
 

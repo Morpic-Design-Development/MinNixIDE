@@ -56,7 +56,25 @@ minnix                                      # interactive mode; the current fold
 minnix -p "Summarize this project's structure"   # ask once and exit
 ```
 
-Interactive commands: `/context` `/compact` `/clear` `/history` `/delete` `/help` `/exit`. Ctrl+C cancels the current turn without quitting.
+In a terminal `minnix` opens a full-screen UI (header, scrollable chat, bordered input, workspace footer). Edit and shell permission prompts appear as a box with the diff or command.
+
+| Key | Action |
+|-----|--------|
+| Enter | send |
+| Shift+Enter, Alt+Enter, Ctrl+J | new line (many terminals cannot tell Shift+Enter from Enter; use Alt+Enter or Ctrl+J there) |
+| PageUp / PageDown, mouse wheel | scroll the chat (it follows the newest output again at the bottom) |
+| Esc, or Ctrl+C while working | interrupt the current turn |
+| Ctrl+C on empty input, Ctrl+D | quit (Ctrl+C with text clears the input) |
+| y / n / a | allow once / deny / allow for this session in a permission box |
+| Ctrl+A / Ctrl+E / Ctrl+U | line start / line end / clear input |
+
+Mouse capture lets the wheel scroll; hold Shift to select text, or set `MINNIX_NO_MOUSE=1`.
+
+Use `minnix --plain` or `MINNIX_PLAIN=1` for the classic line-based prompt. It is also used automatically when stdin or stdout is not a terminal, and for `-p`.
+
+Commands: `/context` `/compact` `/clear` `/history` `/delete` `/help` `/exit`. In plain mode Ctrl+C cancels the current turn without quitting.
+
+`minnix` refuses to start in system folders (Windows, Program Files, ProgramData, a drive root, your home folder, `/usr`, `/etc` ...) and exits with code 2. `cd` into a project first, or pass `--allow-any-dir` (or set `MINNIX_ALLOW_ANY_DIR=1`).
 
 Use `--effort low|medium|high` to set the reasoning effort.
 
