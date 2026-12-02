@@ -81,31 +81,58 @@ struct Tui {
     app: App,
     closed: bool,
     last_draw: Instant,
+    dirty: bool,
+    urgent: bool,
+}
+
+fn redraws(e: &crossterm::event::Event) -> bool {
+    use crossterm::event::{Event as E, KeyEventKind, MouseButton, MouseEventKind};
+    match e {
+        E::Key(k) => k.kind != KeyEventKind::Release,
+        E::Mouse(m) => matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown | MouseEventKind::Down(MouseButton::Left)),
+        E::Paste(_) | E::Resize(..) => true,
+        _ => false,
+    }
 }
 
 impl Tui {
     async fn paint(&mut self) -> Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
         let since = self.last_draw.elapsed();
-        if since < FRAME {
+        if !self.urgent && since < FRAME {
             tokio::time::sleep(FRAME - since).await;
         }
-        while let Ok(e) = self.rx.try_recv() {
-            self.app.apply(e);
-        }
+        self.drain();
         self.terminal.draw(|f| render::draw(f, &mut self.app))?;
         self.last_draw = Instant::now();
+        self.dirty = false;
+        self.urgent = false;
         Ok(())
     }
 
     fn drain(&mut self) {
         while let Ok(e) = self.rx.try_recv() {
             self.app.apply(e);
+            self.dirty = true;
         }
+    }
+
+    fn apply(&mut self, e: Event) {
+        self.app.apply(e);
+        self.dirty = true;
     }
 
     fn term_event(&mut self, ev: Option<std::io::Result<crossterm::event::Event>>) -> Outcome {
         match ev {
-            Some(Ok(e)) => self.app.on_event(e),
+            Some(Ok(e)) => {
+                if redraws(&e) {
+                    self.dirty = true;
+                    self.urgent = true;
+                }
+                self.app.on_event(e)
+            }
             _ => {
                 self.closed = true;
                 Outcome::Quit
@@ -133,6 +160,7 @@ impl Tui {
 
     async fn idle(&mut self) -> Result<Outcome> {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
+        self.dirty = true;
         loop {
             self.drain();
             self.paint().await?;
@@ -141,8 +169,8 @@ impl Tui {
                     let first = self.term_event(ev);
                     self.pump(first)
                 }
-                Some(e) = self.rx.recv() => { self.app.apply(e); Outcome::None }
-                _ = tick.tick() => Outcome::None,
+                Some(e) = self.rx.recv() => { self.apply(e); Outcome::None }
+                _ = tick.tick() => { self.dirty = true; Outcome::None }
             };
             if outcome != Outcome::None {
                 return Ok(outcome);
@@ -156,6 +184,7 @@ impl Tui {
     async fn job<T>(&mut self, fut: impl Future<Output = T>) -> Result<T> {
         tokio::pin!(fut);
         self.app.begin_job();
+        self.dirty = true;
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         let out = loop {
             self.drain();
@@ -168,8 +197,8 @@ impl Tui {
                         self.cancel.notify_one();
                     }
                 }
-                Some(e) = self.rx.recv() => self.app.apply(e),
-                _ = tick.tick() => {}
+                Some(e) = self.rx.recv() => self.apply(e),
+                _ = tick.tick() => self.dirty = true,
             }
         };
         self.drain();
@@ -230,7 +259,7 @@ pub async fn run(agent: &mut Agent, rx: UnboundedReceiver<Event>, resume: Option
     let workspace = text::shorten_home(&agent.root_display(), &home);
     let mut app = App::new(agent.model_label(), agent.context_usage(), workspace);
     app.effort = agent.effort();
-    let mut tui = Tui { terminal, events: EventStream::new(), rx, cancel, app, closed: false, last_draw: Instant::now() - FRAME };
+    let mut tui = Tui { terminal, events: EventStream::new(), rx, cancel, app, closed: false, last_draw: Instant::now() - FRAME, dirty: true, urgent: false };
     let notice_sink = sink.clone();
     tui.job(async move {
         if let Some(notice) = update::newer_release_notice().await {

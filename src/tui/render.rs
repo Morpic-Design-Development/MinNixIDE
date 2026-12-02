@@ -76,40 +76,91 @@ fn thinking_lines(out: &mut Vec<Line<'static>>, text: &str, start: &std::time::I
     }
 }
 
-pub fn chat_lines(blocks: &[Block], w: usize) -> Vec<Line<'static>> {
-    let mut out: Vec<Line<'static>> = Vec::new();
-    let mut prev: Option<u8> = None;
-    for b in blocks {
+fn block_key(b: &Block, w: usize) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    w.hash(&mut h);
+    kind(b).hash(&mut h);
+    match b {
+        Block::User(t) | Block::Assistant(t) | Block::Tool(t) | Block::Info(t) | Block::Error(t) | Block::Line(t) => t.hash(&mut h),
+        Block::Diff { title, lines } => (title, lines).hash(&mut h),
+        Block::Writing { label, tail, .. } => (label, tail).hash(&mut h),
+        Block::Thinking { secs: None, .. } => return None,
+        Block::Thinking { text, secs, expanded, .. } => (text, secs, expanded).hash(&mut h),
+    }
+    Some(h.finish() | 1)
+}
+
+fn needs_gap(prev: Option<u8>, k: u8) -> bool {
+    prev.is_some_and(|p| p != k || k == 0 || k == 1)
+}
+
+pub fn refresh_cache(blocks: &[Block], w: usize, cache: &mut Vec<(u64, Vec<Line<'static>>)>) -> usize {
+    cache.truncate(blocks.len());
+    let mut total = 0;
+    let mut prev = None;
+    for (i, b) in blocks.iter().enumerate() {
+        let key = block_key(b, w);
+        if i == cache.len() || key.is_none() || Some(cache[i].0) != key {
+            let mut lines = Vec::new();
+            block_lines(b, w, &mut lines);
+            let entry = (key.unwrap_or(0), lines);
+            if i == cache.len() { cache.push(entry) } else { cache[i] = entry }
+        }
         let k = kind(b);
-        if let Some(p) = prev {
-            if p != k || k == 0 || k == 1 {
-                out.push(Line::default());
-            }
+        total += needs_gap(prev, k) as usize + cache[i].1.len();
+        prev = Some(k);
+    }
+    total
+}
+
+pub fn window(blocks: &[Block], cache: &[(u64, Vec<Line<'static>>)], top: usize, h: usize) -> Vec<Line<'static>> {
+    let mut out = Vec::with_capacity(h);
+    let mut row = 0;
+    let mut prev = None;
+    for (b, (_, lines)) in blocks.iter().zip(cache) {
+        if row >= top + h {
+            break;
+        }
+        let k = kind(b);
+        if needs_gap(prev, k) {
+            if row >= top { out.push(Line::default()) }
+            row += 1;
         }
         prev = Some(k);
-        match b {
-            Block::User(t) => push_wrapped(&mut out, t, w, Style::default().fg(theme::BRIGHT), Span::styled(PROMPT, fg(theme::ACCENT)), 2),
-            Block::Assistant(t) => out.extend(markdown::render(t.trim_end(), w)),
-            Block::Tool(t) => push_wrapped(&mut out, t, w, dim(), Span::styled("● ", fg(theme::ACCENT)), 2),
-            Block::Thinking { text, start, secs, expanded } => thinking_lines(&mut out, text, start, *secs, *expanded, w),
-            Block::Writing { label, tail, .. } => {
-                push_wrapped(&mut out, label, w, dim(), Span::styled("● ", fg(theme::ACCENT)), 2);
-                for l in tail {
-                    out.push(Line::from(vec![Span::styled("  │ ", dim()), Span::styled(clip(l, w.saturating_sub(4).max(1)), dim())]));
-                }
-            }
-            Block::Diff { title, lines } => {
-                push_wrapped(&mut out, title, w, fg(theme::YELLOW).add_modifier(Modifier::BOLD), Span::raw("  "), 2);
-                for l in lines {
-                    push_wrapped(&mut out, l, w, diff_style(l), Span::raw("  "), 2);
-                }
-            }
-            Block::Info(t) => push_wrapped(&mut out, t, w, dim(), Span::raw(""), 0),
-            Block::Error(t) => push_wrapped(&mut out, t, w, fg(theme::RED), Span::styled("ผิดพลาด: ", fg(theme::RED).add_modifier(Modifier::BOLD)), 0),
-            Block::Line(t) => push_wrapped(&mut out, t, w, Style::default(), Span::raw(""), 0),
+        let n = lines.len();
+        if row + n > top {
+            let from = top.saturating_sub(row);
+            let take = (top + h).saturating_sub(row.max(top)).min(n - from);
+            out.extend(lines[from..from + take].iter().cloned());
         }
+        row += n;
     }
     out
+}
+
+fn block_lines(b: &Block, w: usize, out: &mut Vec<Line<'static>>) {
+    match b {
+        Block::User(t) => push_wrapped(out, t, w, Style::default().fg(theme::BRIGHT), Span::styled(PROMPT, fg(theme::ACCENT)), 2),
+        Block::Assistant(t) => out.extend(markdown::render(t.trim_end(), w)),
+        Block::Tool(t) => push_wrapped(out, t, w, dim(), Span::styled("● ", fg(theme::ACCENT)), 2),
+        Block::Thinking { text, start, secs, expanded } => thinking_lines(out, text, start, *secs, *expanded, w),
+        Block::Writing { label, tail, .. } => {
+            push_wrapped(out, label, w, dim(), Span::styled("● ", fg(theme::ACCENT)), 2);
+            for l in tail {
+                out.push(Line::from(vec![Span::styled("  │ ", dim()), Span::styled(clip(l, w.saturating_sub(4).max(1)), dim())]));
+            }
+        }
+        Block::Diff { title, lines } => {
+            push_wrapped(out, title, w, fg(theme::YELLOW).add_modifier(Modifier::BOLD), Span::raw("  "), 2);
+            for l in lines {
+                push_wrapped(out, l, w, diff_style(l), Span::raw("  "), 2);
+            }
+        }
+        Block::Info(t) => push_wrapped(out, t, w, dim(), Span::raw(""), 0),
+        Block::Error(t) => push_wrapped(out, t, w, fg(theme::RED), Span::styled("ผิดพลาด: ", fg(theme::RED).add_modifier(Modifier::BOLD)), 0),
+        Block::Line(t) => push_wrapped(out, t, w, Style::default(), Span::raw(""), 0),
+    }
 }
 
 fn diff_style(line: &str) -> Style {
@@ -398,11 +449,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         f.render_widget(Paragraph::new(centered(lines, chat_inner)), chat_inner);
         app.view = (0, chat_inner.height as usize);
     } else {
-        let lines = chat_lines(&app.blocks, chat_inner.width as usize);
-        let (total, h) = (lines.len(), chat_inner.height as usize);
+        let total = refresh_cache(&app.blocks, chat_inner.width as usize, &mut app.chat_cache);
+        let h = chat_inner.height as usize;
         app.view = (total, h);
         let top = app.scroll.offset(total, h);
-        let visible: Vec<Line<'static>> = lines.into_iter().skip(top).take(h).collect();
+        let visible = window(&app.blocks, &app.chat_cache, top, h);
         f.render_widget(Paragraph::new(visible), chat_inner);
         if top + h < total {
             let note = " ↓ PageDown ";
@@ -897,5 +948,51 @@ mod tests {
         for (w, h) in [(24, 8), (30, 9), (80, 10)] {
             render(&mut b, w, h);
         }
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    fn text(lines: &[Line<'static>]) -> Vec<String> {
+        lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
+    }
+
+    #[test]
+    fn every_scroll_position_shows_the_same_rows_as_the_full_chat() {
+        let blocks = vec![
+            Block::User("แก้บั๊ก".into()),
+            Block::Tool("a
+b
+c".into()),
+            Block::Tool("d".into()),
+            Block::Assistant("## หัว
+
+เนื้อหา **ตัวหนา**
+- หนึ่ง
+- สอง".into()),
+            Block::Info("จบ".into()),
+        ];
+        let mut cache = Vec::new();
+        let total = refresh_cache(&blocks, 30, &mut cache);
+        let full = text(&window(&blocks, &cache, 0, total));
+        assert_eq!(full.len(), total);
+        for h in 1..=total {
+            for top in 0..=total {
+                let want: Vec<String> = full.iter().skip(top).take(h).cloned().collect();
+                assert_eq!(text(&window(&blocks, &cache, top, h)), want, "top {top} h {h}");
+            }
+        }
+    }
+
+    #[test]
+    fn edited_block_is_rendered_again() {
+        let mut blocks = vec![Block::Assistant("เก่า".into())];
+        let mut cache = Vec::new();
+        refresh_cache(&blocks, 30, &mut cache);
+        blocks[0] = Block::Assistant("ใหม่".into());
+        let total = refresh_cache(&blocks, 30, &mut cache);
+        assert_eq!(text(&window(&blocks, &cache, 0, total)), vec!["ใหม่".to_string()]);
     }
 }

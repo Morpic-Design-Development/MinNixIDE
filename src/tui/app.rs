@@ -121,6 +121,7 @@ pub struct App {
     pub model: String,
     pub context: (u64, u64),
     pub workspace: String,
+    pub chat_cache: Vec<(u64, Vec<ratatui::text::Line<'static>>)>,
 }
 
 impl App {
@@ -147,6 +148,7 @@ impl App {
             model,
             context,
             workspace,
+            chat_cache: Vec::new(),
         }
     }
 
