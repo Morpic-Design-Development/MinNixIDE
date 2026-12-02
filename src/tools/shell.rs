@@ -16,11 +16,31 @@ pub fn command_of(args: &Value) -> Option<String> {
     args["command"].as_str().map(str::to_string)
 }
 
+#[cfg(windows)]
+pub fn windows_shell() -> &'static str {
+    static SHELL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    SHELL.get_or_init(|| {
+        let found = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).any(|d| d.join("pwsh.exe").is_file()))
+            .unwrap_or(false);
+        if found { "pwsh" } else { "powershell" }
+    })
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn powershell_script(line: &str) -> String {
+    format!(
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $OutputEncoding = [Text.Encoding]::UTF8; $global:LASTEXITCODE = 0
+{line}
+$ok = $?; if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; if (-not $ok) {{ exit 1 }}"
+    )
+}
+
 fn shell_command(line: &str) -> Command {
     #[cfg(windows)]
     {
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(line);
+        let mut c = Command::new(windows_shell());
+        c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]).arg(powershell_script(line));
         c
     }
     #[cfg(not(windows))]
@@ -57,5 +77,21 @@ pub async fn run(ws: &Workspace, v: &Value) -> Result<String> {
             }
             Ok(text)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::powershell_script;
+
+    #[test]
+    fn powershell_script_keeps_command_and_propagates_failure() {
+        let s = powershell_script("npm test");
+        assert!(s.contains("
+npm test
+"));
+        assert!(s.contains("UTF8"));
+        assert!(s.contains("exit $LASTEXITCODE"));
+        assert!(s.contains("exit 1"));
     }
 }

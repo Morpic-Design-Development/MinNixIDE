@@ -78,4 +78,4 @@ After every reply the CLI shows a status line such as `บริบท 12% · 7.
 
 ## License
 
-CC0 1.0 Universal (public domain). See [LICENSE](LICENSE). The MinNix name and logo are not covered.
+Apache License 2.0 from v0.2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). v0.1.0 and earlier were released under CC0 1.0. The MinNix name and logo are trademarks, see [TRADEMARKS.md](TRADEMARKS.md).

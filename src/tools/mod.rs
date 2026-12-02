@@ -119,7 +119,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "run_shell",
-            "Run a shell command in the workspace root and return combined output. Windows uses cmd, other systems use sh.",
+            "Run a shell command in the workspace root and return combined output. Windows uses PowerShell, other systems use sh.",
             json!({
                 "command": {"type": "string"},
                 "timeout_secs": {"type": "integer", "description": "Default 120, max 600"}

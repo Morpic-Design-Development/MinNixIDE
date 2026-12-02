@@ -3,7 +3,7 @@ use std::path::Path;
 const MAX_PROJECT_CHARS: usize = 8_000;
 
 pub fn system_prompt(root: &Path) -> String {
-    let shell = if cfg!(windows) { "cmd" } else { "sh" };
+    let shell = if cfg!(windows) { "PowerShell (use PowerShell syntax, e.g. Remove-Item, Get-ChildItem)" } else { "sh" };
     let mut text = format!(
         "You are MinNix, a coding agent provided by MinNu Cloud. You work inside the user's project folder through tools.\n\
 \n\

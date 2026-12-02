@@ -78,4 +78,4 @@ minnix -p "สรุปโครงสร้างโปรเจกต์นี
 
 ## License
 
-CC0 1.0 Universal (สาธารณสมบัติ) ดู [LICENSE](LICENSE) ไม่รวมชื่อและโลโก้ MinNix
+Apache License 2.0 ตั้งแต่ v0.2.0 ดู [LICENSE](LICENSE) และ [NOTICE](NOTICE) ส่วน v0.1.0 และก่อนหน้าปล่อยแบบ CC0 1.0 ชื่อและโลโก้ MinNix เป็นเครื่องหมายการค้า ดู [TRADEMARKS.md](TRADEMARKS.md)
