@@ -1,10 +1,12 @@
 # MinNix CLI
 
-เอเจนต์เขียนโค้ดบนเทอร์มินัลจาก MinNu Cloud — อ่าน/แก้ไฟล์และรันคำสั่งในโฟลเดอร์โปรเจกต์ของคุณ โดยเรียกโมเดลผ่าน `https://ai.minnu.cloud`
+[ภาษาไทย](README.th.md)
 
-## ติดตั้งจากซอร์ส
+A coding agent for your terminal from MinNu Cloud. It reads and edits files and runs commands inside your project folder, using models served through `https://ai.minnu.cloud`.
 
-ต้องมี [Rust](https://rustup.rs) (cargo)
+## Build from source
+
+Requires [Rust](https://rustup.rs) (cargo).
 
 ```
 git clone <repo> MinNixIDE
@@ -12,46 +14,48 @@ cd MinNixIDE
 cargo build --release
 ```
 
-ได้ไฟล์ `target/release/minnix` (Windows: `minnix.exe`) คัดลอกไปไว้ใน PATH หรือใช้ `cargo install --path .`
+The binary is `target/release/minnix` (`minnix.exe` on Windows). Copy it onto your PATH, or run `cargo install --path .`.
 
-## ล็อกอิน
+## Sign in
 
 ```
 minnix login
 ```
 
-คำสั่งจะแสดงลิงก์และรหัสยืนยัน แล้วเปิดเบราว์เซอร์ให้ กดอนุมัติในเว็บ (ต้องล็อกอินเว็บ MinNu และได้รับอนุมัติ trial MinNix) CLI จะเก็บ token ไว้ที่ `<config>/minnix/credentials.json` (Windows: `%APPDATA%\minnix`, Linux: `~/.config/minnix`) สิทธิ์ไฟล์เฉพาะผู้ใช้ และไม่แสดง token ออกหน้าจอ
+The command prints a link and a code, then opens your browser. Type the code on the page and approve it. You need to be signed in to the MinNu website and have MinNix LM trial access. The CLI stores the token in `<config>/minnix/credentials.json` (Windows: `%APPDATA%\minnix`, Linux: `~/.config/minnix`) with user-only file permissions, and never prints it.
 
-- `minnix whoami` ดูบัญชีที่ล็อกอินอยู่
-- `minnix logout` เพิกถอน token บนเซิร์ฟเวอร์และลบไฟล์ในเครื่อง
-- เปลี่ยนเซิร์ฟเวอร์ด้วย env `MINNIX_BASE_URL` (เช่น `http://localhost:4327`)
+- `minnix whoami` shows the signed-in account.
+- `minnix logout` revokes the token on the server and deletes the local file.
+- Point the CLI at another server with the `MINNIX_BASE_URL` environment variable (for example `http://localhost:4327`).
 
-## ใช้งาน
+## Usage
 
 ```
-cd โปรเจกต์ของคุณ
-minnix                      # โหมดโต้ตอบ โฟลเดอร์ปัจจุบันคือ workspace
-minnix -p "สรุปโครงสร้างโปรเจกต์นี้"   # ถามครั้งเดียวแล้วออก
+cd your-project
+minnix                                      # interactive mode; the current folder is the workspace
+minnix -p "Summarize this project's structure"   # ask once and exit
 ```
 
-คำสั่งในโหมดโต้ตอบ: `/context` `/compact` `/clear` `/help` `/exit` — Ctrl+C ยกเลิกรอบที่กำลังทำ (ไม่ออกจากโปรแกรม)
+Interactive commands: `/context` `/compact` `/clear` `/help` `/exit`. Ctrl+C cancels the current turn without quitting.
 
-ถ้ามีไฟล์ `MINNIX.md` (หรือ `AGENTS.md`) ที่รากโปรเจกต์ เนื้อหาจะถูกเพิ่มเข้า system prompt เป็นคำสั่งประจำโปรเจกต์
+Use `--effort low|medium|high` to set the reasoning effort.
 
-## เครื่องมือและสิทธิ์
+If the project root has a `MINNIX.md` (or `AGENTS.md`), its contents are added to the system prompt as project instructions.
 
-| เครื่องมือ | สิทธิ์ |
+## Tools and permissions
+
+| Tool | Permission |
 |---|---|
-| `read_file`, `list_dir`, `glob`, `grep` | รันได้เลย (grep/glob เคารพ `.gitignore`) |
-| `edit_file`, `write_file` | ถามก่อน พร้อมตัวอย่าง diff |
-| `run_shell` | ถามก่อนทุกคำสั่ง แสดงคำสั่งเต็ม |
+| `read_file`, `list_dir`, `glob`, `grep` | Runs without asking (`grep` and `glob` respect `.gitignore`) |
+| `edit_file`, `write_file` | Asks first and shows a diff preview |
+| `run_shell` | Asks before every command and shows the full command |
 
-ตอบ `y` (ครั้งนี้), `n` (ไม่), `a` (อนุญาตตลอด session — สำหรับ shell ใช้กับคำสั่งนั้นเป๊ะๆ, สำหรับแก้ไฟล์ใช้กับการเขียนไฟล์ทั้งหมด)
+Answer `y` (yes, this time), `n` (no) or `a` (allow for this session; for shell this applies to that exact command, for edits to all file writes).
 
-ทุก path ต้องอยู่ในโฟลเดอร์งาน (กัน `..` และ symlink ที่ชี้ออกนอก) ผลของ tool ถูกตัดที่ประมาณ 30,000 ตัวอักษร
+Every path must stay inside the workspace folder (`..` and symlinks pointing outside are rejected). Tool output is cut at about 30,000 characters.
 
-โหมด `-p` ไม่ถามและปฏิเสธการแก้ไฟล์/รันคำสั่ง เว้นแต่ใส่ `--allow-edits` หรือ `--allow-shell`
+In `-p` mode the CLI never prompts and refuses edits and shell commands unless you pass `--allow-edits` or `--allow-shell`.
 
-## หน้าต่างบริบท
+## Context window
 
-หลังทุกคำตอบจะแสดง `บริบท 12% · 7.9k / 65.5k` (ใช้ `usage.total_tokens` เทียบ `contextLimit` จากเซิร์ฟเวอร์) เมื่อใช้ถึง 80% หรือเซิร์ฟเวอร์ตอบ `context_length` CLI จะสรุปประวัติครึ่งเก่าเป็นข้อความสั้นแล้วทำต่ออัตโนมัติ โดยไม่แยกคู่ tool call กับผลลัพธ์ สั่งเองได้ด้วย `/compact`
+After every reply the CLI shows a status line such as `บริบท 12% · 7.9k / 65.5k` (from `usage.total_tokens` against the server's `contextLimit`). When usage reaches 80%, or the server answers `context_length`, the CLI summarizes the older half of the history and continues automatically. It never separates a tool call from its result and keeps your latest request. Run `/compact` to do it yourself.
