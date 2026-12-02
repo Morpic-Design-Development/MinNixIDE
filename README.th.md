@@ -4,6 +4,22 @@
 
 เอเจนต์เขียนโค้ดบนเทอร์มินัลจาก MinNu Cloud — อ่าน/แก้ไฟล์และรันคำสั่งในโฟลเดอร์โปรเจกต์ของคุณ โดยเรียกโมเดลผ่าน `https://ai.minnu.cloud`
 
+## ติดตั้ง
+
+Windows (PowerShell):
+
+```
+irm https://raw.githubusercontent.com/Morpic-Design-Development/MinNixIDE/main/install.ps1 | iex
+```
+
+macOS / Linux:
+
+```
+curl -fsSL https://raw.githubusercontent.com/Morpic-Design-Development/MinNixIDE/main/install.sh | sh
+```
+
+สคริปต์จะดาวน์โหลดเวอร์ชันล่าสุดจาก GitHub Releases ตรวจ SHA-256 แล้วติดตั้ง `minnix` ไว้ที่ `%LOCALAPPDATA%Programsminnix` (Windows) หรือ `~/.local/bin` (macOS/Linux) เปลี่ยนโฟลเดอร์ได้ด้วย `MINNIX_INSTALL_DIR`
+
 ## ติดตั้งจากซอร์ส
 
 ต้องมี [Rust](https://rustup.rs) (cargo)

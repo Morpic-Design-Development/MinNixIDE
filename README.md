@@ -4,6 +4,22 @@
 
 A coding agent for your terminal from MinNu Cloud. It reads and edits files and runs commands inside your project folder, using models served through `https://ai.minnu.cloud`.
 
+## Install
+
+Windows (PowerShell):
+
+```
+irm https://raw.githubusercontent.com/Morpic-Design-Development/MinNixIDE/main/install.ps1 | iex
+```
+
+macOS / Linux:
+
+```
+curl -fsSL https://raw.githubusercontent.com/Morpic-Design-Development/MinNixIDE/main/install.sh | sh
+```
+
+The script downloads the latest release from GitHub Releases, checks its SHA-256, and installs `minnix` to `%LOCALAPPDATA%Programsminnix` (Windows) or `~/.local/bin` (macOS/Linux). Set `MINNIX_INSTALL_DIR` to change the folder.
+
 ## Build from source
 
 Requires [Rust](https://rustup.rs) (cargo).

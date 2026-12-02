@@ -26,17 +26,21 @@ pub fn thinking() {
     eprintln!("{}", "กำลังคิด...".dim());
 }
 
+fn tool_summary(args: &serde_json::Value) -> String {
+    let Some(o) = args.as_object() else {
+        return String::new();
+    };
+    ["command", "pattern", "path"]
+        .iter()
+        .filter_map(|k| o.get(*k))
+        .chain(o.values())
+        .find_map(|v| v.as_str())
+        .map(|s| s.replace('\n', " "))
+        .unwrap_or_default()
+}
+
 pub fn tool_line(name: &str, args: &serde_json::Value) {
-    let summary = args
-        .as_object()
-        .map(|o| {
-            o.values()
-                .filter_map(|v| v.as_str().map(|s| s.replace('\n', " ")))
-                .next()
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
-    let short: String = summary.chars().take(80).collect();
+    let short: String = tool_summary(args).chars().take(80).collect();
     eprintln!("{} {}({})", "●".cyan(), name.bold(), short);
 }
 
@@ -86,4 +90,23 @@ pub fn help() {
     println!("  /help      ข้อความนี้ / this help");
     println!("  /exit      ออก / quit");
     println!("Ctrl+C ยกเลิกรอบปัจจุบัน / cancels the current turn");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tool_summary;
+    use serde_json::json;
+
+    #[test]
+    fn summary_shows_path_not_file_contents() {
+        let args = json!({ "new_string": "import x;\nfoo", "old_string": "foo", "path": "src/a.jsx" });
+        assert_eq!(tool_summary(&args), "src/a.jsx");
+    }
+
+    #[test]
+    fn summary_prefers_command_and_pattern_then_first_string() {
+        assert_eq!(tool_summary(&json!({ "command": "npm test", "timeout_secs": 60 })), "npm test");
+        assert_eq!(tool_summary(&json!({ "path": "src", "pattern": "Settings" })), "Settings");
+        assert_eq!(tool_summary(&json!({})), "");
+    }
 }
