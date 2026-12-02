@@ -2,6 +2,7 @@ use crate::api::{ApiError, ChatResponse, Client, Delta};
 use crate::context::{self, ContextState};
 use crate::message::{Message, ToolCall};
 use crate::permissions::{Action, Permissions, Verdict};
+use crate::session::{Entry, Session, Store};
 use crate::tools::{self, Workspace};
 use crate::ui::{self, Choice};
 use anyhow::{anyhow, bail, Result};
@@ -24,10 +25,18 @@ pub struct Agent {
     model: Option<String>,
     effort: Option<String>,
     safe_len: usize,
+    store: Option<Store>,
+    session: Option<Session>,
 }
 
 impl Agent {
-    pub async fn new(client: Client, ws: Workspace, perms: Permissions, effort: Option<String>) -> Result<Self> {
+    pub async fn new(
+        client: Client,
+        ws: Workspace,
+        perms: Permissions,
+        effort: Option<String>,
+        store: Option<Store>,
+    ) -> Result<Self> {
         let wanted = std::env::var("MINNIX_MODEL").ok().filter(|m| !m.trim().is_empty());
         let (model, limit) = match client.models().await {
             Ok(models) => {
@@ -58,11 +67,72 @@ impl Agent {
             model,
             effort,
             safe_len: 0,
+            store,
+            session: None,
         })
     }
 
     pub fn root_display(&self) -> String {
         self.ws.root().display().to_string()
+    }
+
+    pub fn history_enabled(&self) -> bool {
+        self.store.is_some()
+    }
+
+    fn persist(&mut self) {
+        let Some(store) = &self.store else { return };
+        if self.history.is_empty() {
+            return;
+        }
+        let root = self.ws.root();
+        let session = self.session.get_or_insert_with(|| Session::new(store, root));
+        if let Err(e) = store.save(root, session, &self.history) {
+            ui::info(&format!("บันทึกประวัติไม่สำเร็จ: {e:#}"));
+        }
+    }
+
+    pub fn resume(&mut self, id: &str) -> Result<String> {
+        let store = self.store.as_ref().ok_or_else(|| anyhow!("ปิดการบันทึกประวัติอยู่"))?;
+        let (session, messages) = store.load(self.ws.root(), id)?;
+        let count = messages.len();
+        self.ctx.used = Some(context::estimate_tokens(&messages));
+        self.ctx.compacted = 0;
+        self.history = messages;
+        self.safe_len = count;
+        let line = format!("กลับมาต่อแชต {} · {count} ข้อความ · {}", session.id, self.ctx.status_line());
+        self.session = Some(session);
+        Ok(line)
+    }
+
+    pub fn latest_session_id(&self) -> Option<String> {
+        self.sessions().into_iter().next().map(|e| e.id)
+    }
+
+    pub fn has_session(&self, id: &str) -> bool {
+        self.store.as_ref().map(|s| s.exists(self.ws.root(), id)).unwrap_or(false)
+    }
+
+    pub fn sessions(&self) -> Vec<Entry> {
+        self.store.as_ref().map(|s| s.list(self.ws.root())).unwrap_or_default()
+    }
+
+    pub fn delete_session(&mut self, id: &str) -> Result<()> {
+        let store = self.store.as_ref().ok_or_else(|| anyhow!("ปิดการบันทึกประวัติอยู่"))?;
+        store.delete(self.ws.root(), id)?;
+        if self.session.as_ref().map(|s| s.id == id).unwrap_or(false) {
+            self.clear();
+        }
+        Ok(())
+    }
+
+    pub fn delete_all_sessions(&mut self) -> Result<usize> {
+        let store = self.store.as_ref().ok_or_else(|| anyhow!("ปิดการบันทึกประวัติอยู่"))?;
+        let n = store.delete_project(self.ws.root())?;
+        if self.session.is_some() {
+            self.clear();
+        }
+        Ok(n)
     }
 
     pub async fn run_turn(&mut self, input: &str) -> Result<bool> {
@@ -72,10 +142,13 @@ impl Agent {
             r = self.drive() => Some(r),
             _ = tokio::signal::ctrl_c() => None,
         };
+        if outcome.is_none() {
+            self.history.truncate(self.safe_len);
+        }
+        self.persist();
         match outcome {
             Some(r) => r.map(|_| false),
             None => {
-                self.history.truncate(self.safe_len);
                 eprintln!();
                 ui::info("ยกเลิกรอบนี้แล้ว (cancelled)");
                 Ok(true)
@@ -176,10 +249,12 @@ impl Agent {
         self.ctx.compacted += 1;
         self.ctx.used = Some(context::estimate_tokens(&self.history));
         self.safe_len = self.history.len();
+        self.persist();
         Ok(())
     }
 
     pub fn clear(&mut self) {
+        self.session = None;
         self.history.clear();
         self.ctx.used = None;
         self.ctx.compacted = 0;

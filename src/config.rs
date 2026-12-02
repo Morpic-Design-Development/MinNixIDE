@@ -50,7 +50,7 @@ pub fn delete_credentials() -> Result<()> {
 }
 
 #[cfg(unix)]
-fn write_private(path: &std::path::Path, data: &[u8]) -> Result<()> {
+pub fn write_private(path: &std::path::Path, data: &[u8]) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mut file = std::fs::OpenOptions::new()
@@ -65,7 +65,7 @@ fn write_private(path: &std::path::Path, data: &[u8]) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn write_private(path: &std::path::Path, data: &[u8]) -> Result<()> {
+pub fn write_private(path: &std::path::Path, data: &[u8]) -> Result<()> {
     std::fs::write(path, data)?;
     Ok(())
 }

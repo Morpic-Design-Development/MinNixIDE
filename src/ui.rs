@@ -82,11 +82,23 @@ pub fn ask(preview: &Preview, action: &Action) -> Choice {
     }
 }
 
+pub fn confirm(question: &str) -> bool {
+    eprint!("{} ", format!("{question} [y/N]").as_str().yellow());
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    match std::io::stdin().lock().read_line(&mut line) {
+        Ok(0) | Err(_) => false,
+        Ok(_) => matches!(line.trim().to_lowercase().as_str(), "y" | "yes" | "ใช่"),
+    }
+}
+
 pub fn help() {
     println!("คำสั่ง / commands:");
     println!("  /context   แสดงการใช้บริบท / show context usage");
     println!("  /compact   สรุปประวัติเก่าเดี๋ยวนี้ / summarise old history now");
-    println!("  /clear     ล้างประวัติ / clear history");
+    println!("  /clear     เริ่มแชตใหม่ (ของเก่ายังเก็บไว้) / start a new chat (old one stays saved)");
+    println!("  /history   รายการแชตที่บันทึกในโฟลเดอร์นี้ / list saved chats in this folder");
+    println!("  /delete <id|all>  ลบแชตที่บันทึกไว้ / delete a saved chat (or all of them)");
     println!("  /help      ข้อความนี้ / this help");
     println!("  /exit      ออก / quit");
     println!("Ctrl+C ยกเลิกรอบปัจจุบัน / cancels the current turn");

@@ -58,7 +58,7 @@ minnix -p "สรุปโครงสร้างโปรเจกต์นี
 
 ตั้งระดับการคิดด้วย `--effort low|medium|high`
 
-คำสั่งในโหมดโต้ตอบ: `/context` `/compact` `/clear` `/help` `/exit` — Ctrl+C ยกเลิกรอบที่กำลังทำ (ไม่ออกจากโปรแกรม)
+คำสั่งในโหมดโต้ตอบ: `/context` `/compact` `/clear` `/history` `/delete` `/help` `/exit` — Ctrl+C ยกเลิกรอบที่กำลังทำ (ไม่ออกจากโปรแกรม)
 
 ถ้ามีไฟล์ `MINNIX.md` (หรือ `AGENTS.md`) ที่รากโปรเจกต์ เนื้อหาจะถูกเพิ่มเข้า system prompt เป็นคำสั่งประจำโปรเจกต์
 
@@ -75,6 +75,21 @@ minnix -p "สรุปโครงสร้างโปรเจกต์นี
 ทุก path ต้องอยู่ในโฟลเดอร์งาน (กัน `..` และ symlink ที่ชี้ออกนอก) ผลของ tool ถูกตัดที่ประมาณ 30,000 ตัวอักษร
 
 โหมด `-p` ไม่ถามและปฏิเสธการแก้ไฟล์/รันคำสั่ง เว้นแต่ใส่ `--allow-edits` หรือ `--allow-shell`
+
+## ประวัติแชต
+
+ทุกแชตถูกบันทึกหลังตอบแต่ละรอบ เป็นไฟล์ JSON หนึ่งไฟล์ต่อหนึ่งแชต:
+
+- Windows: `%APPDATA%\minnix\sessions\<project>\<id>.json`
+- Linux: `~/.local/share/minnix/sessions/<project>/<id>.json`
+- macOS: `~/Library/Application Support/minnix/sessions/<project>/<id>.json`
+
+`<project>` คือแฮชของพาธโฟลเดอร์ ทุกโฟลเดอร์จึงมีรายการของตัวเอง ไม่เก็บ token หรือรหัสผ่านไว้ในไฟล์เหล่านี้ และโหมด `-p` ไม่บันทึกอะไร
+
+- `minnix --resume` ต่อแชตล่าสุดของโฟลเดอร์ปัจจุบัน; `minnix --resume <id>` ต่อแชตที่ระบุ
+- `/history` ดูรายการแชตของโฟลเดอร์นี้; `/delete <id>` หรือ `/delete all` ลบหลังยืนยัน y/N; `/clear` เริ่มแชตใหม่และเก็บแชตเก่าไว้
+- `minnix history` ดูรายการของโฟลเดอร์นี้, `minnix history --all` ทุกโปรเจกต์, `minnix history --clear` ลบแชตที่บันทึกทั้งหมดของทุกโปรเจกต์หลังพิมพ์ y ยืนยัน
+- ตั้ง `MINNIX_NO_HISTORY=1` เพื่อปิดการบันทึกทั้งหมด
 
 ## หน้าต่างบริบท
 

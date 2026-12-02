@@ -56,7 +56,7 @@ minnix                                      # interactive mode; the current fold
 minnix -p "Summarize this project's structure"   # ask once and exit
 ```
 
-Interactive commands: `/context` `/compact` `/clear` `/help` `/exit`. Ctrl+C cancels the current turn without quitting.
+Interactive commands: `/context` `/compact` `/clear` `/history` `/delete` `/help` `/exit`. Ctrl+C cancels the current turn without quitting.
 
 Use `--effort low|medium|high` to set the reasoning effort.
 
@@ -75,6 +75,21 @@ Answer `y` (yes, this time), `n` (no) or `a` (allow for this session; for shell 
 Every path must stay inside the workspace folder (`..` and symlinks pointing outside are rejected). Tool output is cut at about 30,000 characters.
 
 In `-p` mode the CLI never prompts and refuses edits and shell commands unless you pass `--allow-edits` or `--allow-shell`.
+
+## History
+
+Every chat is saved after each reply as one JSON file per session:
+
+- Windows: `%APPDATA%\minnix\sessions\<project>\<id>.json`
+- Linux: `~/.local/share/minnix/sessions/<project>/<id>.json`
+- macOS: `~/Library/Application Support/minnix/sessions/<project>/<id>.json`
+
+`<project>` is a hash of the folder path, so each folder has its own list. Tokens and credentials are never stored there. `-p` one-shot mode saves nothing.
+
+- `minnix --resume` continues the latest chat of the current folder; `minnix --resume <id>` continues a specific one.
+- `/history` lists this folder's chats; `/delete <id>` or `/delete all` deletes them after a y/N confirmation. `/clear` starts a new chat and keeps the old one.
+- `minnix history` lists this folder's chats, `minnix history --all` every project, `minnix history --clear` deletes all saved chats of all projects after you type y.
+- Set `MINNIX_NO_HISTORY=1` to turn saving off completely.
 
 ## Context window
 
