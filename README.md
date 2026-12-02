@@ -75,3 +75,7 @@ In `-p` mode the CLI never prompts and refuses edits and shell commands unless y
 ## Context window
 
 After every reply the CLI shows a status line such as `บริบท 12% · 7.9k / 65.5k` (from `usage.total_tokens` against the server's `contextLimit`). When usage reaches 80%, or the server answers `context_length`, the CLI summarizes the older half of the history and continues automatically. It never separates a tool call from its result and keeps your latest request. Run `/compact` to do it yourself.
+
+## License
+
+CC0 1.0 Universal (public domain). See [LICENSE](LICENSE). The MinNix name and logo are not covered.
