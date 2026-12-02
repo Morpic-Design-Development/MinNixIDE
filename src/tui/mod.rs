@@ -16,11 +16,11 @@ use crate::update;
 use anyhow::Result;
 use app::{App, Block, Outcome};
 use crossterm::{
-    event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, EventStream},
+    event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use futures_util::{FutureExt, StreamExt};
+use futures_util::FutureExt;
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::future::Future;
 use std::io::{stdout, Stdout};
@@ -75,7 +75,7 @@ impl Drop for TerminalGuard {
 
 struct Tui {
     terminal: Terminal<CrosstermBackend<Stdout>>,
-    events: EventStream,
+    events: UnboundedReceiver<std::io::Result<crossterm::event::Event>>,
     rx: UnboundedReceiver<Event>,
     cancel: Arc<Notify>,
     app: App,
@@ -145,14 +145,15 @@ impl Tui {
             return first;
         }
         while !self.closed {
-            match self.events.next().now_or_never() {
-                Some(ev) => {
+            match self.events.try_recv() {
+                Ok(ev) => {
+                    let ev = Some(ev);
                     let out = self.term_event(ev);
                     if out != Outcome::None {
                         return out;
                     }
                 }
-                None => break,
+                Err(_) => break,
             }
         }
         Outcome::None
@@ -165,7 +166,7 @@ impl Tui {
             self.drain();
             self.paint().await?;
             let outcome = tokio::select! {
-                ev = self.events.next(), if !self.closed => {
+                ev = self.events.recv(), if !self.closed => {
                     let first = self.term_event(ev);
                     self.pump(first)
                 }
@@ -191,7 +192,7 @@ impl Tui {
             self.paint().await?;
             tokio::select! {
                 out = &mut fut => break out,
-                ev = self.events.next(), if !self.closed => {
+                ev = self.events.recv(), if !self.closed => {
                     let first = self.term_event(ev);
                     if matches!(self.pump(first), Outcome::Interrupt | Outcome::Quit) {
                         self.cancel.notify_one();
@@ -245,6 +246,18 @@ fn delete_from_picker(tui: &mut Tui, agent: &mut Agent, id: &str) {
     }
 }
 
+fn input_events() -> UnboundedReceiver<std::io::Result<crossterm::event::Event>> {
+    let (tx, rx) = unbounded_channel();
+    std::thread::spawn(move || loop {
+        let ev = crossterm::event::read();
+        let failed = ev.is_err();
+        if tx.send(ev).is_err() || failed {
+            break;
+        }
+    });
+    rx
+}
+
 pub async fn run(agent: &mut Agent, rx: UnboundedReceiver<Event>, resume: Option<String>) -> Result<()> {
     let sink = agent.sink();
     let Sink::Tui { cancel, .. } = sink.clone() else {
@@ -259,7 +272,7 @@ pub async fn run(agent: &mut Agent, rx: UnboundedReceiver<Event>, resume: Option
     let workspace = text::shorten_home(&agent.root_display(), &home);
     let mut app = App::new(agent.model_label(), agent.context_usage(), workspace);
     app.effort = agent.effort();
-    let mut tui = Tui { terminal, events: EventStream::new(), rx, cancel, app, closed: false, last_draw: Instant::now() - FRAME, dirty: true, urgent: false };
+    let mut tui = Tui { terminal, events: input_events(), rx, cancel, app, closed: false, last_draw: Instant::now() - FRAME, dirty: true, urgent: false };
     let notice_sink = sink.clone();
     tui.job(async move {
         if let Some(notice) = update::newer_release_notice().await {
@@ -275,6 +288,10 @@ pub async fn run(agent: &mut Agent, rx: UnboundedReceiver<Event>, resume: Option
                     let rows = picker_rows(agent);
                     tui.app.open_picker(picker::Picker::new(tui.app.workspace.clone(), rows));
                     continue;
+                }
+                if input.trim() == "/clear" {
+                    tui.app.blocks.clear();
+                    tui.app.scroll.follow();
                 }
                 agent.set_effort(tui.app.effort);
                 let flow = tui.job(commands::handle(agent, &input)).await?;
