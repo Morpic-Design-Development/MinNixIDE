@@ -3,6 +3,25 @@ use crate::sink::Event;
 use crate::tools::Preview;
 use crossterm::style::Stylize;
 use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static SHOW_THINKING: AtomicBool = AtomicBool::new(false);
+static PROGRESS_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub fn set_show_thinking(flag: bool) {
+    let env = std::env::var("MINNIX_SHOW_THINKING").map(|v| !matches!(v.trim(), "" | "0")).unwrap_or(false);
+    SHOW_THINKING.store(flag || env, Ordering::Relaxed);
+}
+
+fn show_thinking() -> bool {
+    SHOW_THINKING.load(Ordering::Relaxed)
+}
+
+fn end_progress() {
+    if PROGRESS_OPEN.swap(false, Ordering::Relaxed) {
+        eprint!("\r\x1b[K");
+    }
+}
 
 pub fn init() {
     #[cfg(windows)]
@@ -24,7 +43,27 @@ pub fn render_plain(event: Event) {
         Event::Info(m) => info(&m),
         Event::Error(m) => error(&m),
         Event::Line(m) => println!("{m}"),
-        Event::Thinking => eprintln!("{}", "กำลังคิด...".dim()),
+        Event::Thinking => {
+            if !show_thinking() {
+                eprintln!("{}", "กำลังคิด...".dim());
+            }
+        }
+        Event::Reasoning(t) => {
+            if show_thinking() {
+                eprint!("{}", t.dim());
+                let _ = std::io::stderr().flush();
+            }
+        }
+        Event::ThinkingEnd => {
+            if show_thinking() {
+                eprintln!();
+            }
+        }
+        Event::Writing { label, .. } => {
+            PROGRESS_OPEN.store(true, Ordering::Relaxed);
+            eprint!("\r\x1b[K{}", label.dim());
+            let _ = std::io::stderr().flush();
+        }
         Event::Text(t) => {
             print!("{t}");
             let _ = std::io::stdout().flush();
@@ -35,6 +74,7 @@ pub fn render_plain(event: Event) {
             }
         }
         Event::Tool { name, summary } => {
+            end_progress();
             let short: String = summary.chars().take(80).collect();
             eprintln!("{} {}({})", "●".cyan(), name.bold(), short);
         }
@@ -120,12 +160,14 @@ pub fn help_lines(tui: bool) -> Vec<&'static str> {
         "  /clear     เริ่มแชตใหม่ (ของเก่ายังเก็บไว้) / start a new chat (old one stays saved)",
         "  /history   รายการแชตที่บันทึกในโฟลเดอร์นี้ / list saved chats in this folder",
         "  /delete <id|all>  ลบแชตที่บันทึกไว้ / delete a saved chat (or all of them)",
+        "  /effort <off|low|medium|high>  ระดับการคิด: ปิด/เร็ว/ปานกลาง/ละเอียด / thinking level",
         "  /help      ข้อความนี้ / this help",
         "  /exit      ออก / quit",
     ];
     if tui {
         lines.extend([
             "Enter ส่ง · Shift+Enter / Alt+Enter / Ctrl+J ขึ้นบรรทัดใหม่ / newline",
+            "Tab (ช่องพิมพ์ว่าง) หรือ Ctrl+T สลับระดับการคิด · Ctrl+O ดู/ซ่อนความคิด / cycle effort, toggle thinking",
             "PageUp/PageDown หรือเมาส์วีล เลื่อนแชต / scroll chat",
             "Esc หรือ Ctrl+C ยกเลิกรอบปัจจุบัน / interrupt the current turn",
             "Ctrl+C หรือ Ctrl+D ตอนช่องพิมพ์ว่าง = ออก / exit when the input is empty",

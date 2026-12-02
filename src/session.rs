@@ -17,11 +17,14 @@ pub struct SessionFile {
     pub created_at: String,
     pub updated_at: String,
     pub title: String,
+    #[serde(default)]
+    pub effort: Option<String>,
     pub messages: Vec<Message>,
 }
 
 pub struct Session {
     pub id: String,
+    pub effort: Option<String>,
     created_at: String,
     title: Option<String>,
 }
@@ -82,7 +85,7 @@ impl Entry {
 
 impl Session {
     pub fn new(store: &Store, root: &Path) -> Self {
-        Session { id: store.new_id(root), created_at: now(), title: None }
+        Session { id: store.new_id(root), effort: None, created_at: now(), title: None }
     }
 }
 
@@ -129,6 +132,7 @@ impl Store {
             created_at: session.created_at.clone(),
             updated_at: now(),
             title,
+            effort: session.effort.clone(),
             messages: messages.to_vec(),
         };
         let dir = self.dir(root);
@@ -145,7 +149,7 @@ impl Store {
 
     pub fn load(&self, root: &Path, id: &str) -> Result<(Session, Vec<Message>)> {
         let file = read_file(&self.path(root, id)?)?;
-        let session = Session { id: id.to_string(), created_at: file.created_at, title: Some(file.title) };
+        let session = Session { id: id.to_string(), effort: file.effort, created_at: file.created_at, title: Some(file.title) };
         Ok((session, file.messages))
     }
 
@@ -301,6 +305,7 @@ mod tests {
                 created_at: ts.into(),
                 updated_at: ts.into(),
                 title: id.into(),
+                effort: None,
                 messages: convo("q"),
             };
             std::fs::write(dir.join(format!("{id}.json")), serde_json::to_string(&f).unwrap()).unwrap();

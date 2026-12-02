@@ -1,3 +1,4 @@
+use ratatui::buffer::Buffer;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub fn width(s: &str) -> usize {
@@ -8,20 +9,37 @@ fn clean(s: &str) -> String {
     s.replace('\t', "    ").chars().filter(|c| *c == '\n' || !c.is_control()).collect()
 }
 
+pub fn is_leading_vowel(c: char) -> bool {
+    matches!(c, 'เ' | 'แ' | 'โ' | 'ใ' | 'ไ')
+}
+
+fn is_thai_consonant(c: char) -> bool {
+    ('ก'..='ฮ').contains(&c)
+}
+
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut out = Vec::new();
     for line in clean(text).split('\n') {
-        wrap_line(line, width, &mut out);
+        let cells: Vec<(char, ())> = line.chars().map(|c| (c, ())).collect();
+        for row in wrap_cells(&cells, width) {
+            out.push(row.into_iter().map(|(c, _)| c).collect());
+        }
     }
     out
 }
 
-fn wrap_line(line: &str, width: usize, out: &mut Vec<String>) {
-    let mut cur = String::new();
+fn cells_width<S>(cells: &[(char, S)]) -> usize {
+    cells.iter().map(|(c, _)| c.width().unwrap_or(0)).sum()
+}
+
+pub fn wrap_cells<S: Copy>(line: &[(char, S)], width: usize) -> Vec<Vec<(char, S)>> {
+    let width = width.max(1);
+    let mut out: Vec<Vec<(char, S)>> = Vec::new();
+    let mut cur: Vec<(char, S)> = Vec::new();
     let mut cur_w = 0;
     let mut last_space: Option<usize> = None;
-    for ch in line.chars() {
+    for &(ch, style) in line {
         let w = ch.width().unwrap_or(0);
         while cur_w + w > width && cur_w > 0 {
             if ch == ' ' {
@@ -29,15 +47,29 @@ fn wrap_line(line: &str, width: usize, out: &mut Vec<String>) {
             }
             match last_space.take() {
                 Some(i) => {
-                    let tail = cur[i + 1..].to_string();
-                    cur.truncate(i);
-                    out.push(cur.trim_end().to_string());
-                    cur_w = self::width(&tail);
+                    let tail = cur.split_off(i + 1);
+                    cur.pop();
+                    while cur.last().is_some_and(|(c, _)| *c == ' ') {
+                        cur.pop();
+                    }
+                    out.push(std::mem::take(&mut cur));
+                    cur_w = cells_width(&tail);
                     cur = tail;
                 }
                 None => {
+                    let carry = match cur.last() {
+                        Some(&(c, s)) if is_leading_vowel(c) && cur.len() > 1 => {
+                            cur.pop();
+                            Some((c, s))
+                        }
+                        _ => None,
+                    };
                     out.push(std::mem::take(&mut cur));
                     cur_w = 0;
+                    if let Some(cell) = carry {
+                        cur_w = cells_width(&[cell]);
+                        cur.push(cell);
+                    }
                 }
             }
         }
@@ -50,10 +82,33 @@ fn wrap_line(line: &str, width: usize, out: &mut Vec<String>) {
             }
             last_space = Some(cur.len());
         }
-        cur.push(ch);
+        cur.push((ch, style));
         cur_w += w;
     }
     out.push(cur);
+    out
+}
+
+pub fn join_leading_vowels(buf: &mut Buffer) {
+    let area = buf.area;
+    for y in area.top()..area.bottom() {
+        let mut x = area.left();
+        while x + 1 < area.right() {
+            let lead = buf[(x, y)].symbol();
+            let mut it = lead.chars();
+            let (first, rest) = (it.next(), it.next());
+            if let (Some(l), None) = (first, rest) {
+                if is_leading_vowel(l) && buf[(x + 1, y)].symbol().chars().next().is_some_and(is_thai_consonant) {
+                    let joined = format!("{}{}", buf[(x, y)].symbol(), buf[(x + 1, y)].symbol());
+                    buf[(x, y)].set_symbol(&joined);
+                    buf[(x + 1, y)].set_symbol(" ");
+                    x += 2;
+                    continue;
+                }
+            }
+            x += 1;
+        }
+    }
 }
 
 pub fn clip(s: &str, max: usize) -> String {
@@ -127,6 +182,15 @@ mod tests {
     }
 
     #[test]
+    fn leading_vowel_is_never_left_at_the_end_of_a_line() {
+        for w in 3..12 {
+            for line in wrap("สร้างโฟลเดอร์เปล่าเลยเว็บแก้ไฟล์ใหม่", w) {
+                assert!(!line.ends_with(is_leading_vowel) || line.chars().count() == 1, "{line:?} at {w}");
+            }
+        }
+    }
+
+    #[test]
     fn height_is_line_count() {
         assert_eq!(wrap("one two three four", 7).len(), 3);
         assert_eq!(wrap("", 7).len(), 1);
@@ -147,5 +211,18 @@ mod tests {
         assert_eq!(shorten_home("/home/ab/x", "/home/a"), "/home/ab/x");
         assert_eq!(shorten_home("/srv/x", "/home/a"), "/srv/x");
         assert_eq!(shorten_home("c:\\users\\sammy\\p", "C:\\Users\\Sammy"), "~/p");
+    }
+
+    #[test]
+    fn leading_vowel_joins_the_next_consonant_into_one_cell() {
+        use ratatui::{layout::Rect, widgets::Widget};
+        let area = Rect::new(0, 0, 20, 1);
+        let mut buf = Buffer::empty(area);
+        ratatui::text::Line::raw("โฟลเดอร์ เล่น").render(area, &mut buf);
+        join_leading_vowels(&mut buf);
+        assert_eq!(buf[(0, 0)].symbol(), "โฟ");
+        assert_eq!(buf[(1, 0)].symbol(), " ");
+        assert_eq!(buf[(3, 0)].symbol(), "เด");
+        assert_eq!(buf[(8, 0)].symbol(), "เล่");
     }
 }

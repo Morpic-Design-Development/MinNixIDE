@@ -4,8 +4,10 @@ mod auth;
 mod commands;
 mod config;
 mod context;
+mod effort;
 mod guard;
 mod message;
+mod partial;
 mod permissions;
 mod prompt;
 mod session;
@@ -33,8 +35,10 @@ struct Cli {
     allow_edits: bool,
     #[arg(long, help = "อนุญาต run_shell ใน -p")]
     allow_shell: bool,
-    #[arg(long, value_parser = ["low", "medium", "high"], help = "ระดับการคิด / reasoning effort")]
+    #[arg(long, value_parser = ["off", "low", "medium", "high"], help = "ระดับการคิดเริ่มต้น / initial reasoning effort")]
     effort: Option<String>,
+    #[arg(long, help = "แสดงข้อความที่โมเดลคิดในโหมด --plain / print reasoning in plain mode")]
+    show_thinking: bool,
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "ID", conflicts_with = "prompt", help = "ต่อแชตล่าสุด (หรือระบุ id) ของโฟลเดอร์นี้ / resume a saved chat")]
     resume: Option<String>,
     #[arg(long, help = "ใช้โหมดบรรทัดคำสั่งแบบเดิม ไม่เปิดหน้าจอเต็ม / line-based mode, no full-screen UI")]
@@ -115,7 +119,9 @@ async fn run_agent(cli: Cli) -> Result<ExitCode> {
     } else {
         (Sink::Plain, None)
     };
-    let mut agent = Agent::new(client, ws, perms, cli.effort, store, sink.clone()).await?;
+    let effort = cli.effort.as_deref().and_then(effort::Effort::parse).unwrap_or_default();
+    ui::set_show_thinking(cli.show_thinking);
+    let mut agent = Agent::new(client, ws, perms, effort, store, sink.clone()).await?;
     if guard::is_elevated() {
         sink.info("คำเตือน: กำลังรันด้วยสิทธิ์ Administrator ระวังคำสั่งที่แก้ไฟล์/รันเชลล์ / running as Administrator, be careful");
     }

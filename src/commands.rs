@@ -1,4 +1,5 @@
 use crate::agent::Agent;
+use crate::effort::Effort;
 use crate::session::Entry;
 use crate::ui;
 use anyhow::Result;
@@ -19,6 +20,7 @@ pub async fn handle(agent: &mut Agent, input: &str) -> Flow {
         }
         "/context" => sink.line(agent.context_report()),
         "/history" => show_history(agent),
+        cmd if cmd == "/effort" || cmd.starts_with("/effort ") => effort_command(agent, cmd["/effort".len()..].trim()),
         cmd if cmd == "/delete" || cmd.starts_with("/delete ") => delete_command(agent, cmd["/delete".len()..].trim()).await,
         "/clear" => {
             agent.clear();
@@ -77,6 +79,21 @@ fn show_history(agent: &Agent) {
         for line in entry_lines(&entries, false) {
             sink.line(line);
         }
+    }
+}
+
+fn effort_command(agent: &mut Agent, arg: &str) {
+    let sink = agent.sink();
+    if arg.is_empty() {
+        sink.line(format!("การคิด: {} (ใช้ /effort off|low|medium|high)", agent.effort().label()));
+        return;
+    }
+    match Effort::parse(arg) {
+        Some(e) => {
+            agent.set_effort(e);
+            sink.line(format!("ตั้งระดับการคิดเป็น {}", e.label()));
+        }
+        None => sink.error(format!("ไม่รู้จักระดับ {arg} (ใช้ off, low, medium, high)")),
     }
 }
 

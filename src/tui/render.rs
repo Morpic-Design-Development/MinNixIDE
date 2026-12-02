@@ -1,6 +1,7 @@
-use super::app::{context_label, App, Block, Modal};
+use super::app::{context_label, Act, App, Block, Hit, Modal};
+use super::markdown;
 use super::splash;
-use super::text::{clip, width, wrap};
+use super::text::{clip, join_leading_vowels, width, wrap};
 use super::theme;
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
@@ -12,6 +13,10 @@ use ratatui::{
 
 const MAX_INPUT_ROWS: usize = 6;
 const MAX_PROGRESS_ITEMS: usize = 4;
+const MAX_PALETTE_ROWS: usize = 8;
+const MAX_PICKER_ROWS: usize = 12;
+const MAX_PREVIEW_ROWS: usize = 18;
+const MIN_CHAT_ROWS: usize = 3;
 const PROMPT: &str = "❯ ";
 
 fn dim() -> Style {
@@ -20,6 +25,10 @@ fn dim() -> Style {
 
 fn fg(c: Color) -> Style {
     Style::default().fg(c)
+}
+
+fn thinking_style() -> Style {
+    dim().add_modifier(Modifier::ITALIC)
 }
 
 fn pad_line(spans: Vec<Span<'static>>, left: usize, total: usize) -> Line<'static> {
@@ -34,9 +43,10 @@ fn kind(b: &Block) -> u8 {
     match b {
         Block::User(_) => 0,
         Block::Assistant(_) => 1,
-        Block::Tool(_) => 2,
+        Block::Tool(_) | Block::Writing { .. } => 2,
         Block::Diff { .. } => 3,
         Block::Info(_) | Block::Error(_) | Block::Line(_) => 4,
+        Block::Thinking { .. } => 5,
     }
 }
 
@@ -44,6 +54,25 @@ fn push_wrapped(out: &mut Vec<Line<'static>>, text: &str, w: usize, style: Style
     for (i, part) in wrap(text, w.saturating_sub(indent).max(1)).into_iter().enumerate() {
         let lead = if i == 0 { first.clone() } else { Span::raw(" ".repeat(indent)) };
         out.push(Line::from(vec![lead, Span::styled(part, style)]));
+    }
+}
+
+fn thinking_lines(out: &mut Vec<Line<'static>>, text: &str, start: &std::time::Instant, secs: Option<u64>, expanded: bool, w: usize) {
+    let body = |out: &mut Vec<Line<'static>>| {
+        push_wrapped(out, text.trim_end(), w, thinking_style(), Span::raw("  "), 2);
+    };
+    match secs {
+        None => {
+            out.push(Line::styled(format!("▸ คิด… {}s", start.elapsed().as_secs()), fg(theme::ACCENT).add_modifier(Modifier::ITALIC)));
+            if expanded {
+                body(out);
+            }
+        }
+        Some(s) if expanded => {
+            out.push(Line::styled(format!("▾ คิดไป {s} วินาที (Ctrl+O ซ่อน)"), thinking_style()));
+            body(out);
+        }
+        Some(s) => out.push(Line::styled(format!("▸ คิดไป {s} วินาที (Ctrl+O ดู)"), thinking_style())),
     }
 }
 
@@ -60,8 +89,15 @@ pub fn chat_lines(blocks: &[Block], w: usize) -> Vec<Line<'static>> {
         prev = Some(k);
         match b {
             Block::User(t) => push_wrapped(&mut out, t, w, Style::default().fg(theme::BRIGHT), Span::styled(PROMPT, fg(theme::ACCENT)), 2),
-            Block::Assistant(t) => push_wrapped(&mut out, t.trim_end(), w, Style::default(), Span::raw(""), 0),
+            Block::Assistant(t) => out.extend(markdown::render(t.trim_end(), w)),
             Block::Tool(t) => push_wrapped(&mut out, t, w, dim(), Span::styled("● ", fg(theme::ACCENT)), 2),
+            Block::Thinking { text, start, secs, expanded } => thinking_lines(&mut out, text, start, *secs, *expanded, w),
+            Block::Writing { label, tail, .. } => {
+                push_wrapped(&mut out, label, w, dim(), Span::styled("● ", fg(theme::ACCENT)), 2);
+                for l in tail {
+                    out.push(Line::from(vec![Span::styled("  │ ", dim()), Span::styled(clip(l, w.saturating_sub(4).max(1)), dim())]));
+                }
+            }
             Block::Diff { title, lines } => {
                 push_wrapped(&mut out, title, w, fg(theme::YELLOW).add_modifier(Modifier::BOLD), Span::raw("  "), 2);
                 for l in lines {
@@ -89,6 +125,7 @@ fn diff_style(line: &str) -> Style {
 struct Panel {
     lines: Vec<Line<'static>>,
     bordered: bool,
+    hits: Vec<(usize, usize, usize, Act)>,
 }
 
 impl Panel {
@@ -97,43 +134,148 @@ impl Panel {
     }
 }
 
-fn panel(app: &App, area: Rect) -> Option<Panel> {
-    let inner_w = (area.width as usize).saturating_sub(4).max(1);
-    if let Some(modal) = &app.modal {
-        let max_body = (area.height as usize / 2).saturating_sub(4).max(1);
-        let mut lines = Vec::new();
-        match modal {
-            Modal::Ask { preview, action, .. } => {
-                let mut body = Vec::new();
-                for l in &preview.lines {
-                    push_wrapped(&mut body, l, inner_w, diff_style(l), Span::raw(""), 0);
-                }
-                push_wrapped(&mut lines, &preview.title, inner_w, fg(theme::YELLOW).add_modifier(Modifier::BOLD), Span::raw(""), 0);
-                let hidden = body.len().saturating_sub(max_body);
-                lines.extend(body.into_iter().take(max_body));
-                if hidden > 0 {
-                    lines.push(Line::styled(format!("… +{hidden} lines"), dim()));
-                }
-                let scope = match action {
-                    crate::permissions::Action::Edit => "a all edits this session",
-                    crate::permissions::Action::Shell(_) => "a this command this session",
-                };
-                lines.push(Line::from(vec![
-                    Span::styled("y", fg(theme::GREEN).add_modifier(Modifier::BOLD)),
-                    Span::styled(" yes · ", dim()),
-                    Span::styled("n", fg(theme::RED).add_modifier(Modifier::BOLD)),
-                    Span::styled(" no · ", dim()),
-                    Span::styled(scope, dim()),
-                    Span::styled(" · Esc interrupt", dim()),
-                ]));
-            }
-            Modal::Confirm { question, .. } => {
-                push_wrapped(&mut lines, question, inner_w, fg(theme::YELLOW).add_modifier(Modifier::BOLD), Span::raw(""), 0);
-                lines.push(Line::styled("y yes · n no", dim()));
-            }
+struct Button {
+    text: String,
+    act: Act,
+    selected: bool,
+}
+
+fn buttons_block(buttons: &[Button], inner_w: usize, first_row: usize, lines: &mut Vec<Line<'static>>, hits: &mut Vec<(usize, usize, usize, Act)>) {
+    let mut row: Vec<Span<'static>> = Vec::new();
+    let mut x = 0;
+    let mut row_idx = first_row;
+    for b in buttons {
+        let text = format!("[ {} ]", b.text);
+        let w = width(&text);
+        if x > 0 && x + w > inner_w {
+            lines.push(Line::from(std::mem::take(&mut row)));
+            row_idx += 1;
+            x = 0;
         }
-        return Some(Panel { lines, bordered: true });
+        if x > 0 {
+            row.push(Span::raw("  "));
+            x += 2;
+        }
+        let style = if b.selected {
+            Style::default().fg(Color::Black).bg(theme::YELLOW).add_modifier(Modifier::BOLD)
+        } else {
+            fg(theme::YELLOW)
+        };
+        row.push(Span::styled(text, style));
+        hits.push((row_idx, x, w, b.act));
+        x += w;
     }
+    lines.push(Line::from(row));
+}
+
+fn modal_panel(app: &mut App, inner_w: usize, avail: usize) -> Panel {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut hits = Vec::new();
+    let Some(modal) = &app.modal else {
+        return Panel { lines, bordered: true, hits };
+    };
+    let (title, body): (String, Vec<Line<'static>>) = match modal {
+        Modal::Ask { preview, .. } => {
+            let mut body = Vec::new();
+            for l in &preview.lines {
+                push_wrapped(&mut body, l, inner_w, diff_style(l), Span::raw(""), 0);
+            }
+            (format!("ขออนุญาต{}?", preview.title), body)
+        }
+        Modal::Confirm { question, .. } => (question.clone(), Vec::new()),
+    };
+    let bold = fg(theme::YELLOW).add_modifier(Modifier::BOLD);
+    push_wrapped(&mut lines, &title, inner_w, bold, Span::raw(""), 0);
+    lines.push(Line::styled("minnix รอคำตอบจากคุณ", fg(theme::YELLOW)));
+    let buttons: Vec<Button> = app
+        .modal_buttons()
+        .into_iter()
+        .enumerate()
+        .map(|(i, (text, key))| Button { text, act: Act::Answer(key), selected: i == app.modal_sel })
+        .collect();
+    let mut button_lines = Vec::new();
+    let mut button_hits = Vec::new();
+    buttons_block(&buttons, inner_w, 0, &mut button_lines, &mut button_hits);
+    let chrome = lines.len() + button_lines.len() + 2 + 2;
+    if !body.is_empty() {
+        let h = body.len().min(avail.saturating_sub(chrome).clamp(1, MAX_PREVIEW_ROWS));
+        let total = body.len();
+        app.modal_view = (total, h);
+        app.modal_scroll = app.modal_scroll.min(total.saturating_sub(h));
+        let top = app.modal_scroll;
+        lines.extend(body.into_iter().skip(top).take(h));
+        lines.push(Line::styled(format!("บรรทัด {}–{} / {}  ↑/↓ PgUp/PgDn เมาส์วีล เลื่อนดู", top + 1, top + h, total), dim()));
+    } else {
+        app.modal_view = (0, 1);
+    }
+    let base = lines.len();
+    for (r, x, w, act) in button_hits {
+        hits.push((base + r, x, w, act));
+    }
+    lines.extend(button_lines);
+    lines.push(Line::styled("←/→ Tab เลือก · Enter ยืนยัน · y/n/a · Esc ยกเลิก", dim()));
+    Panel { lines, bordered: true, hits }
+}
+
+fn picker_panel(app: &App, inner_w: usize, avail: usize) -> Panel {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut hits = Vec::new();
+    let Some(p) = &app.picker else {
+        return Panel { lines, bordered: true, hits };
+    };
+    let bold = fg(theme::YELLOW).add_modifier(Modifier::BOLD);
+    push_wrapped(&mut lines, &format!("ประวัติแชต · {}", p.folder), inner_w, bold, Span::raw(""), 0);
+    let list_h = avail.saturating_sub(6).clamp(1, MAX_PICKER_ROWS);
+    if p.rows.is_empty() {
+        lines.push(Line::styled("ยังไม่มีประวัติแชตในโฟลเดอร์นี้", dim()));
+    }
+    for i in p.window(list_h) {
+        let r = &p.rows[i];
+        let chosen = i == p.selected;
+        let mut suffix = format!("  {} ข้อความ · {}", r.messages, r.when);
+        if r.current {
+            suffix.push_str("  ● เปิดอยู่");
+        }
+        let title = clip(&r.title, inner_w.saturating_sub(2 + width(&suffix)).max(6));
+        let title_style = if chosen { fg(theme::ACCENT).add_modifier(Modifier::BOLD) } else { Style::default().add_modifier(Modifier::BOLD) };
+        let mut spans = vec![Span::styled(if chosen { "▸ " } else { "  " }, fg(theme::ACCENT)), Span::styled(title, title_style)];
+        match suffix.split_once("●") {
+            Some((rest, _)) => {
+                spans.push(Span::styled(rest.to_string(), dim()));
+                spans.push(Span::styled("● เปิดอยู่", fg(theme::GREEN)));
+            }
+            None => spans.push(Span::styled(suffix, dim())),
+        }
+        hits.push((lines.len(), 0, inner_w, Act::PickerRow(i)));
+        lines.push(Line::from(spans));
+    }
+    let buttons: Vec<Button> = if p.confirm_delete {
+        let name = p.rows.get(p.selected).map(|r| clip(&r.title, 40)).unwrap_or_default();
+        lines.push(Line::styled(format!("ลบแชตนี้? {name}"), fg(theme::RED).add_modifier(Modifier::BOLD)));
+        vec![
+            Button { text: "ลบ (y)".into(), act: Act::DeleteYes, selected: false },
+            Button { text: "ยกเลิก (n)".into(), act: Act::DeleteNo, selected: true },
+        ]
+    } else {
+        vec![
+            Button { text: "เปิด (Enter)".into(), act: Act::PickerOpen, selected: true },
+            Button { text: "ลบ (D)".into(), act: Act::PickerDelete, selected: false },
+            Button { text: "ปิด (Esc)".into(), act: Act::PickerClose, selected: false },
+        ]
+    };
+    let mut button_lines = Vec::new();
+    let mut button_hits = Vec::new();
+    buttons_block(&buttons, inner_w, 0, &mut button_lines, &mut button_hits);
+    let base = lines.len();
+    for (r, x, w, act) in button_hits {
+        hits.push((base + r, x, w, act));
+    }
+    lines.extend(button_lines);
+    lines.push(Line::styled("↑/↓ เลือก · Enter เปิด · D ลบ · Esc ปิด", dim()));
+    Panel { lines, bordered: true, hits }
+}
+
+fn busy_panel(app: &App, inner_w: usize) -> Option<Panel> {
     let started = app.busy?;
     let mut lines = vec![Line::from(vec![
         Span::styled(if app.progress.running() { "Working..." } else { "Thinking..." }, fg(theme::ACCENT)),
@@ -151,7 +293,18 @@ fn panel(app: &App, area: Rect) -> Option<Panel> {
         lines.push(Line::from(vec![Span::styled("[ ] ", fg(theme::ACCENT)), Span::styled("...", dim())]));
     }
     lines.push(Line::styled("Esc to interrupt", dim()));
-    Some(Panel { lines, bordered: false })
+    Some(Panel { lines, bordered: false, hits: Vec::new() })
+}
+
+fn panel(app: &mut App, area: Rect, avail: usize) -> Option<Panel> {
+    let inner_w = (area.width as usize).saturating_sub(4).max(1);
+    if app.modal.is_some() {
+        return Some(modal_panel(app, inner_w, avail));
+    }
+    if app.picker.is_some() {
+        return Some(picker_panel(app, inner_w, avail));
+    }
+    busy_panel(app, inner_w)
 }
 
 fn centered(lines: Vec<Line<'static>>, area: Rect) -> Vec<Line<'static>> {
@@ -167,22 +320,53 @@ fn centered(lines: Vec<Line<'static>>, area: Rect) -> Vec<Line<'static>> {
     out
 }
 
+fn draw_palette(f: &mut Frame, app: &mut App, chat: Rect) {
+    let items = app.palette_items();
+    if items.is_empty() || chat.height < 3 || chat.width < 20 {
+        return;
+    }
+    let rows = items.len().min(MAX_PALETTE_ROWS).min(chat.height as usize - 2);
+    let sel = app.palette_sel.min(items.len() - 1);
+    let start = (sel + 1).saturating_sub(rows);
+    let name_w = items.iter().map(|i| width(&i.insert)).max().unwrap_or(0) + 2;
+    let box_w = (name_w + 2 + items.iter().map(|i| width(i.desc)).max().unwrap_or(0) + 4).clamp(24, chat.width as usize - 2) as u16;
+    let rect = Rect { x: chat.x + 1, y: chat.bottom().saturating_sub(rows as u16 + 2), width: box_w, height: rows as u16 + 2 };
+    let boxed = Boxed::bordered().border_type(BorderType::Plain).border_style(dim());
+    let inner = boxed.inner(rect);
+    f.render_widget(Clear, rect);
+    f.render_widget(boxed, rect);
+    let mut lines = Vec::new();
+    for (n, item) in items.iter().enumerate().skip(start).take(rows) {
+        let row = (n - start) as u16;
+        let chosen = n == sel;
+        let pad = " ".repeat(name_w.saturating_sub(width(&item.insert)));
+        let text = format!(" {}{}{}", item.insert, pad, item.desc);
+        let fill = " ".repeat((inner.width as usize).saturating_sub(width(&text)));
+        let style = if chosen { fg(Color::Black).bg(theme::ACCENT).add_modifier(Modifier::BOLD) } else { Style::default() };
+        lines.push(Line::styled(format!("{text}{fill}"), style));
+        app.hits.push(Hit { rect: Rect { x: inner.x, y: inner.y + row, width: inner.width, height: 1 }, act: Act::Palette(n) });
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
+    app.hits.clear();
     if area.width < 24 || area.height < 8 {
         app.view = (0, 1);
         f.render_widget(Paragraph::new(Line::styled("MinNix CLI: terminal too small", fg(theme::ACCENT))), area);
         return;
     }
     let (used, limit) = app.context;
-    let (model, ctx) = context_label(&app.model, used, limit, area.width as usize / 2);
+    let (model, ctx) = context_label(&app.model, app.effort, used, limit, area.width as usize / 2);
     let label_w = width(&model) + if model.is_empty() { 0 } else { 2 } + width(&ctx);
     let text_area_w = (area.width as usize).saturating_sub(5 + label_w).max(3);
     let content_w = text_area_w.saturating_sub(width(PROMPT)).max(1);
     let layout = app.input.layout(content_w);
     let rows = layout.lines.len().clamp(1, MAX_INPUT_ROWS);
-    let panel = panel(app, area);
-    let panel_h = panel.as_ref().map(|p| p.height()).unwrap_or(0).min((area.height as usize).saturating_sub(rows + 6));
+    let max_panel = (area.height as usize).saturating_sub(rows + 6 + MIN_CHAT_ROWS);
+    let panel = panel(app, area, max_panel);
+    let panel_h = panel.as_ref().map(|p| p.height()).unwrap_or(0).min(max_panel);
 
     let [header, sep, chat, panel_area, hint, input, footer] = Layout::vertical([
         Constraint::Length(1),
@@ -226,19 +410,25 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             f.render_widget(Paragraph::new(Span::styled(note, dim().add_modifier(Modifier::REVERSED))), r);
         }
     }
+    draw_palette(f, app, chat_inner);
 
     if let Some(p) = panel {
-        if p.bordered {
+        let body = if p.bordered {
             let boxed = Boxed::bordered().border_type(BorderType::Plain).border_style(fg(theme::YELLOW));
             let inner = boxed.inner(panel_area);
             f.render_widget(Clear, panel_area);
             f.render_widget(boxed, panel_area);
-            let padded = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
-            f.render_widget(Paragraph::new(p.lines), padded);
+            Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner }
         } else {
-            let r = Rect { x: panel_area.x + 1, width: panel_area.width.saturating_sub(2), ..panel_area };
-            f.render_widget(Paragraph::new(p.lines), r);
+            Rect { x: panel_area.x + 1, width: panel_area.width.saturating_sub(2), ..panel_area }
+        };
+        for (row, x, bw, act) in &p.hits {
+            if (*row as u16) < body.height {
+                let rect = Rect { x: body.x + *x as u16, y: body.y + *row as u16, width: (*bw as u16).min(body.width.saturating_sub(*x as u16)), height: 1 };
+                app.hits.push(Hit { rect, act: *act });
+            }
         }
+        f.render_widget(Paragraph::new(p.lines), body);
     }
 
     let hint_line = Line::from(vec![
@@ -247,10 +437,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Span::styled(" · ", dim()),
         Span::styled("@files", fg(theme::BLUE)),
         Span::styled(" · Shift+Enter", dim()),
+        Span::styled(" · Tab คิด", dim()),
     ]);
     f.render_widget(Paragraph::new(hint_line), hint);
 
-    let border = if app.modal.is_some() { theme::DIM } else { theme::ACCENT };
+    let border = if app.modal.is_some() || app.picker.is_some() { theme::DIM } else { theme::ACCENT };
     let boxed = Boxed::bordered().border_type(BorderType::Rounded).border_style(fg(border));
     let inner = boxed.inner(input);
     f.render_widget(boxed, input);
@@ -280,14 +471,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     label.push(Span::styled(ctx, fg(theme::YELLOW)));
     let label_x = (inner.right()).saturating_sub(label_w as u16 + 1);
     f.render_widget(Paragraph::new(Line::from(label)), Rect { x: label_x, y: inner.y, width: label_w as u16, height: 1 });
-    if app.modal.is_none() {
+    if app.modal.is_none() && app.picker.is_none() {
         f.set_cursor_position(Position {
             x: text_area.x + width(PROMPT) as u16 + layout.cursor_col as u16,
             y: text_area.y + (layout.cursor_row - first) as u16,
         });
     }
 
-    let status = if app.busy.is_some() {
+    let status = if app.modal.is_some() {
+        Span::styled("● รอคำตอบ ", fg(theme::YELLOW))
+    } else if app.busy.is_some() {
         Span::styled("● Working ", fg(theme::ACCENT))
     } else {
         Span::styled("● Ready ", fg(theme::GREEN))
@@ -297,46 +490,72 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let mut line = pad_line(spans, 1, w.saturating_sub(width(&status.content)));
     line.spans.push(status);
     f.render_widget(Paragraph::new(line), footer);
+
+    join_leading_vowels(f.buffer_mut());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effort::Effort;
     use crate::permissions::Action;
     use crate::sink::Event;
     use crate::tools::Preview;
+    use crate::tui::app::Outcome;
+    use crate::tui::picker::{Picker, Row};
+    use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::{backend::TestBackend, buffer::Buffer, Terminal};
+
+    fn row_text(buf: &Buffer, y: u16, x0: u16, x1: u16) -> String {
+        let mut line = String::new();
+        let mut skip = 0;
+        for x in x0..x1 {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            let sym = buf[(x, y)].symbol();
+            skip = width(sym).saturating_sub(1);
+            line.push_str(sym);
+        }
+        line
+    }
 
     pub fn frame_text(buf: &Buffer) -> String {
         let a = buf.area;
-        (0..a.height)
-            .map(|y| {
-                let mut line = String::new();
-                let mut skip = 0;
-                for x in 0..a.width {
-                    if skip > 0 {
-                        skip -= 1;
-                        continue;
-                    }
-                    let sym = buf[(x, y)].symbol();
-                    skip = width(sym).saturating_sub(1);
-                    line.push_str(sym);
-                }
-                line.trim_end().to_string()
-            })
-            .collect::<Vec<_>>()
-            .join("
-")
+        (0..a.height).map(|y| row_text(buf, y, 0, a.width).trim_end().to_string()).collect::<Vec<_>>().join("\n")
+    }
+
+    fn buffer(app: &mut App, w: u16, h: u16) -> Buffer {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| draw(f, app)).unwrap();
+        term.backend().buffer().clone()
     }
 
     fn render(app: &mut App, w: u16, h: u16) -> String {
-        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| draw(f, app)).unwrap();
-        frame_text(term.backend().buffer())
+        frame_text(&buffer(app, w, h))
     }
 
     fn app() -> App {
         App::new("Auto".into(), (5_243, 65_536), "~/workspace".into())
+    }
+
+    fn key(code: KeyCode) -> TermEvent {
+        TermEvent::Key(KeyEvent { code, modifiers: KeyModifiers::NONE, kind: KeyEventKind::Press, state: KeyEventState::NONE })
+    }
+
+    fn click(col: u16, row: u16) -> TermEvent {
+        TermEvent::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: col, row, modifiers: KeyModifiers::NONE })
+    }
+
+    fn ask(a: &mut App, lines: usize) -> tokio::sync::oneshot::Receiver<crate::ui::Choice> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        a.apply(Event::Ask {
+            preview: Preview { title: "สร้างไฟล์ index.html (424 บรรทัด)".into(), lines: (0..lines).map(|i| format!("+ <p>บรรทัด {i}</p>")).collect() },
+            action: Action::Edit,
+            reply: tx,
+        });
+        rx
     }
 
     #[test]
@@ -348,7 +567,7 @@ mod tests {
         assert!(text.contains("█"));
         assert!(text.contains("/help · @files · Shift+Enter"));
         assert!(text.contains("❯ Type your message..."));
-        assert!(text.contains("Auto  Context: 8%"));
+        assert!(text.contains("Auto · คิด: ปิด  Context: 8%"));
         assert!(text.contains("~/workspace") && text.contains("● Ready"));
         assert!(!text.to_lowercase().contains("code"));
         assert!(text.contains('╭') && text.contains('╯'));
@@ -359,6 +578,17 @@ mod tests {
         let mut a = app();
         let text = render(&mut a, 30, 12);
         assert!(text.contains("MinNix") && !text.contains("█"));
+    }
+
+    #[test]
+    fn input_box_shows_model_and_effort_on_the_right() {
+        let mut a = App::new("Qwen3.8-27B".into(), (1_300, 65_536), "~/w".into());
+        a.effort = Effort::Medium;
+        let text = render(&mut a, 80, 14);
+        println!("{text}");
+        assert!(text.contains("Qwen3.8-27B · คิด: ปานกลาง  Context: 2%"));
+        a.effort = Effort::Off;
+        assert!(render(&mut a, 80, 14).contains("Qwen3.8-27B · คิด: ปิด  Context: 2%"));
     }
 
     #[test]
@@ -376,13 +606,76 @@ mod tests {
             action: Action::Edit,
             reply: tx,
         });
-        let text = render(&mut a, 72, 22);
+        let text = render(&mut a, 80, 24);
         println!("{text}");
         assert!(text.contains("Reading src/session.js") && text.contains("Editing src/pages/Settings.jsx"));
-        assert!(text.contains("แก้ไฟล์ src/pages/Settings.jsx"));
+        assert!(text.contains("ขออนุญาตแก้ไฟล์ src/pages/Settings.jsx?"));
+        assert!(text.contains("minnix รอคำตอบจากคุณ"));
         assert!(text.contains("- const a = 1;") && text.contains("+ const a = 2;"));
-        assert!(text.contains("y yes · n no") && text.contains("● Working"));
+        assert!(text.contains("[ อนุญาต (y) ]") && text.contains("[ ไม่อนุญาต (n) ]") && text.contains("[ อนุญาตทั้งเซสชัน (a) ]"));
+        assert!(text.contains("● รอคำตอบ") && !text.contains("● Working"));
         assert!(text.contains("แก้ไฟล์ตั้งค่าให้หน่อย"));
+    }
+
+    #[test]
+    fn modal_preview_scrolls_with_its_own_indicator_and_keys_still_answer() {
+        let mut a = app();
+        let mut rx = ask(&mut a, 40);
+        let first = render(&mut a, 80, 30);
+        println!("{first}");
+        assert!(first.contains("ขออนุญาตสร้างไฟล์ index.html (424 บรรทัด)?"));
+        assert!(first.contains("บรรทัด 1–") && first.contains("/ 40"));
+        assert!(first.contains("+ <p>บรรทัด 0</p>") && !first.contains("+ <p>บรรทัด 39</p>"));
+        assert!(!first.contains("… +"));
+        for _ in 0..10 {
+            a.on_event(key(KeyCode::PageDown));
+        }
+        let last = render(&mut a, 80, 30);
+        println!("{last}");
+        assert!(last.contains("+ <p>บรรทัด 39</p>") && !last.contains("+ <p>บรรทัด 0</p>"));
+        assert!(last.contains("–40 / 40"));
+        a.on_event(key(KeyCode::Char('y')));
+        assert!(matches!(rx.try_recv(), Ok(crate::ui::Choice::Yes)));
+    }
+
+    #[test]
+    fn button_hit_rects_cover_exactly_their_thai_labels() {
+        let mut a = app();
+        let _rx = ask(&mut a, 3);
+        let buf = buffer(&mut a, 80, 24);
+        let labels = [('y', "[ อนุญาต (y) ]"), ('n', "[ ไม่อนุญาต (n) ]"), ('a', "[ อนุญาตทั้งเซสชัน (a) ]")];
+        for (k, label) in labels {
+            let hit = a.hits.iter().find(|h| h.act == Act::Answer(k)).unwrap_or_else(|| panic!("no hit for {k}"));
+            assert_eq!(row_text(&buf, hit.rect.y, hit.rect.x, hit.rect.right()), label);
+        }
+    }
+
+    #[test]
+    fn clicking_a_rendered_button_answers_and_gaps_do_not() {
+        let mut a = app();
+        let mut rx = ask(&mut a, 3);
+        buffer(&mut a, 80, 24);
+        let n = a.hits.iter().find(|h| h.act == Act::Answer('n')).unwrap().rect;
+        let y = a.hits.iter().find(|h| h.act == Act::Answer('y')).unwrap().rect;
+        assert_eq!(a.on_event(click(y.right(), y.y)), Outcome::None);
+        assert!(a.modal.is_some());
+        a.on_event(click(n.x + n.width - 1, n.y));
+        assert!(matches!(rx.try_recv(), Ok(crate::ui::Choice::No)));
+    }
+
+    #[test]
+    fn highlighted_button_follows_the_arrow_keys() {
+        let mut a = app();
+        let _rx = ask(&mut a, 3);
+        let before = buffer(&mut a, 80, 24);
+        let y = a.hits.iter().find(|h| h.act == Act::Answer('y')).unwrap().rect;
+        let n = a.hits.iter().find(|h| h.act == Act::Answer('n')).unwrap().rect;
+        assert_eq!(before[(y.x + 1, y.y)].bg, theme::YELLOW);
+        assert_ne!(before[(n.x + 1, n.y)].bg, theme::YELLOW);
+        a.on_event(key(KeyCode::Right));
+        let after = buffer(&mut a, 80, 24);
+        assert_ne!(after[(y.x + 1, y.y)].bg, theme::YELLOW);
+        assert_eq!(after[(n.x + 1, n.y)].bg, theme::YELLOW);
     }
 
     #[test]
@@ -415,6 +708,158 @@ mod tests {
     }
 
     #[test]
+    fn thai_leading_vowels_render_contiguous_in_chat_and_input() {
+        let samples = ["โฟลเดอร์", "เปล่า", "เลย", "เว็บ", "แก้ไฟล์ใหม่", "ไม่เป็นไร"];
+        let mut a = app();
+        a.blocks.push(Block::Assistant(format!("สร้าง{} แล้ว {} {} {} {} {}", samples[0], samples[1], samples[2], samples[3], samples[4], samples[5])));
+        a.input.insert_str("เลย เว็บ โฟลเดอร์ เปล่า");
+        let buf = buffer(&mut a, 80, 16);
+        let text = frame_text(&buf);
+        println!("{text}");
+        for s in samples {
+            assert!(text.contains(s), "{s} not contiguous");
+        }
+        assert!(text.contains("❯ เลย เว็บ โฟลเดอร์ เปล่า"));
+        for gap in ["เ ", "โ ", "แ ", "ไ ", "ใ "] {
+            let chat_row = text.lines().find(|l| l.contains("สร้าง")).unwrap();
+            assert!(!chat_row.contains(gap), "{gap:?} in {chat_row:?}");
+        }
+        let y = (0..buf.area.height).find(|&y| row_text(&buf, y, 0, buf.area.width).contains("สร้าง")).unwrap();
+        let x = (0..buf.area.width).find(|&x| buf[(x, y)].symbol().starts_with('โ')).unwrap();
+        assert_eq!(buf[(x, y)].symbol(), "โฟ");
+        let marks = (0..buf.area.width).find(|&x| buf[(x, y)].symbol().contains('\u{e49}')).unwrap();
+        assert!(buf[(marks, y)].symbol().chars().count() == 2);
+    }
+
+    #[test]
+    fn thinking_streams_live_then_collapses_and_expands_with_ctrl_o() {
+        let mut a = app();
+        a.blocks.push(Block::User("ทำเว็บให้หน่อย".into()));
+        a.begin_job();
+        a.apply(Event::Thinking);
+        a.apply(Event::Reasoning("ผู้ใช้อยากได้เว็บ ต้องสร้างโฟลเดอร์ก่อน แล้วเขียน index.html".into()));
+        let live = render(&mut a, 70, 18);
+        println!("--- live ---\n{live}");
+        assert!(live.contains("▸ คิด… 0s"));
+        assert!(live.contains("  ผู้ใช้อยากได้เว็บ"));
+        a.apply(Event::Text("ได้เลยครับ".into()));
+        if let Some(Block::Thinking { secs, .. }) = a.blocks.iter_mut().find(|b| matches!(b, Block::Thinking { .. })) {
+            *secs = Some(53);
+        }
+        let collapsed = render(&mut a, 70, 18);
+        println!("--- collapsed ---\n{collapsed}");
+        assert!(collapsed.contains("▸ คิดไป 53 วินาที (Ctrl+O ดู)"));
+        assert!(!collapsed.contains("ผู้ใช้อยากได้เว็บ"));
+        assert!(collapsed.contains("ได้เลยครับ"));
+        a.on_event(TermEvent::Key(KeyEvent { code: KeyCode::Char('o'), modifiers: KeyModifiers::CONTROL, kind: KeyEventKind::Press, state: KeyEventState::NONE }));
+        let open = render(&mut a, 70, 18);
+        println!("--- expanded ---\n{open}");
+        assert!(open.contains("▾ คิดไป 53 วินาที (Ctrl+O ซ่อน)") && open.contains("ผู้ใช้อยากได้เว็บ"));
+    }
+
+    #[test]
+    fn markdown_answer_with_thai_renders_without_raw_markers() {
+        let mut a = app();
+        a.blocks.push(Block::Assistant(
+            "## ขั้นตอน\n1. สร้าง **โฟลเดอร์** ใหม่ชื่อ `เว็บ`\n2. เขียนไฟล์ *index.html* ตามนี้\n- ข้อแรกที่ยาวมากพอจะขึ้นบรรทัดใหม่แน่นอนเพราะกว้างไม่พอ\n\n```html\n<h1>เลย</h1>\n```\nดู [คู่มือ](https://x.y) ต่อ"
+                .into(),
+        ));
+        let text = render(&mut a, 50, 24);
+        println!("{text}");
+        for raw in ["**", "##", "`", "](", "*index"] {
+            assert!(!text.contains(raw), "{raw} leaked");
+        }
+        assert!(text.contains("1. สร้าง โฟลเดอร์ ใหม่ชื่อ เว็บ") && text.contains("2. เขียนไฟล์ index.html ตามนี้"));
+        assert!(text.contains("• ข้อแรก"));
+        assert!(text.contains("╭─ html") && text.contains("│ <h1>เลย</h1>") && text.contains("╰─"));
+        assert!(text.contains("ดู คู่มือ ต่อ"));
+    }
+
+    #[test]
+    fn writing_progress_shows_live_tail_in_chat() {
+        let mut a = app();
+        a.blocks.push(Block::User("สร้างเว็บ".into()));
+        a.begin_job();
+        a.apply(Event::Writing { index: 0, label: "กำลังเขียน index.html · 128 บรรทัด · 5.2k ตัวอักษร".into(), tail: vec!["<div>".into(), "  <p>เลย</p>".into()] });
+        let text = render(&mut a, 70, 18);
+        println!("{text}");
+        assert!(text.contains("● กำลังเขียน index.html · 128 บรรทัด · 5.2k ตัวอักษร"));
+        assert!(text.contains("  │ <div>") && text.contains("  │   <p>เลย</p>"));
+    }
+
+    #[test]
+    fn palette_popup_lists_commands_above_the_input() {
+        let mut a = app();
+        a.input.insert_str("/");
+        a.on_event(key(KeyCode::Down));
+        let text = render(&mut a, 72, 22);
+        println!("{text}");
+        for (name, desc) in [("/help", "ดูคำสั่ง"), ("/history", "ประวัติแชต"), ("/effort", "ระดับการคิด"), ("/exit", "ออก")] {
+            assert!(text.contains(name) && text.contains(desc), "{name}");
+        }
+        assert_eq!(a.hits.iter().filter(|h| matches!(h.act, Act::Palette(_))).count(), 8);
+        let input_row = text.lines().position(|l| l.contains("❯")).unwrap();
+        let exit_row = text.lines().position(|l| l.contains("/exit")).unwrap();
+        assert!(exit_row < input_row);
+    }
+
+    #[test]
+    fn palette_click_hits_line_up_with_rows() {
+        let mut a = app();
+        a.input.insert_str("/ex");
+        let buf = buffer(&mut a, 72, 22);
+        let hit = *a.hits.iter().find(|h| h.act == Act::Palette(0)).unwrap();
+        assert!(row_text(&buf, hit.rect.y, hit.rect.x, hit.rect.right()).contains("/exit"));
+        assert_eq!(a.on_event(click(hit.rect.x + 2, hit.rect.y)), Outcome::Submit("/exit".into()));
+    }
+
+    #[test]
+    fn effort_palette_shows_options() {
+        let mut a = app();
+        a.input.insert_str("/effort ");
+        let text = render(&mut a, 72, 22);
+        for opt in ["/effort off", "/effort low", "/effort medium", "/effort high", "ปานกลาง", "ละเอียด"] {
+            assert!(text.contains(opt), "{opt}");
+        }
+    }
+
+    fn picker_rows() -> Vec<Row> {
+        vec![
+            Row { id: "a".into(), title: "สวัสดี".into(), when: "วันนี้ 14:52".into(), messages: 12, current: true },
+            Row { id: "b".into(), title: "สร้างเว็บ index.html".into(), when: "เมื่อวาน 09:05".into(), messages: 4, current: false },
+        ]
+    }
+
+    #[test]
+    fn history_picker_frame_and_buttons() {
+        let mut a = app();
+        a.open_picker(Picker::new("~/workspace".into(), picker_rows()));
+        let buf = buffer(&mut a, 80, 22);
+        let text = frame_text(&buf);
+        println!("{text}");
+        assert!(text.contains("ประวัติแชต · ~/workspace"));
+        assert!(text.contains("▸ สวัสดี") && text.contains("12 ข้อความ · วันนี้ 14:52") && text.contains("● เปิดอยู่"));
+        assert!(text.contains("สร้างเว็บ index.html") && text.contains("เมื่อวาน 09:05"));
+        assert!(text.contains("[ เปิด (Enter) ]") && text.contains("[ ลบ (D) ]") && text.contains("[ ปิด (Esc) ]"));
+        for (act, label) in [(Act::PickerOpen, "[ เปิด (Enter) ]"), (Act::PickerDelete, "[ ลบ (D) ]"), (Act::PickerClose, "[ ปิด (Esc) ]")] {
+            let hit = a.hits.iter().find(|h| h.act == act).unwrap();
+            assert_eq!(row_text(&buf, hit.rect.y, hit.rect.x, hit.rect.right()), label);
+        }
+        a.on_event(key(KeyCode::Char('d')));
+        let confirm = render(&mut a, 80, 22);
+        println!("{confirm}");
+        assert!(confirm.contains("ลบแชตนี้? สวัสดี") && confirm.contains("[ ลบ (y) ]") && confirm.contains("[ ยกเลิก (n) ]"));
+    }
+
+    #[test]
+    fn history_picker_empty_state() {
+        let mut a = app();
+        a.open_picker(Picker::new("~/workspace".into(), Vec::new()));
+        let text = render(&mut a, 80, 20);
+        assert!(text.contains("ยังไม่มีประวัติแชตในโฟลเดอร์นี้") && text.contains("[ ปิด (Esc) ]"));
+    }
+
+    #[test]
     fn long_chat_follows_newest_and_pages_back() {
         let mut a = app();
         for i in 0..60 {
@@ -441,6 +886,16 @@ mod tests {
         a.begin_job();
         for (w, h) in [(10, 4), (1, 1), (24, 8), (200, 3), (30, 9)] {
             render(&mut a, w, h);
+        }
+        let _rx = ask(&mut a, 50);
+        a.picker = None;
+        for (w, h) in [(24, 8), (30, 9), (40, 12), (80, 10)] {
+            render(&mut a, w, h);
+        }
+        let mut b = app();
+        b.open_picker(Picker::new("~/w".into(), picker_rows()));
+        for (w, h) in [(24, 8), (30, 9), (80, 10)] {
+            render(&mut b, w, h);
         }
     }
 }

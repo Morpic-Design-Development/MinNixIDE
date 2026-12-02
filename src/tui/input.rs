@@ -34,6 +34,11 @@ impl Input {
         self.cursor = 0;
     }
 
+    pub fn set(&mut self, s: &str) {
+        self.clear();
+        self.insert_str(s);
+    }
+
     pub fn take(&mut self) -> String {
         let text = self.text();
         self.clear();

@@ -74,7 +74,8 @@ struct ChatRequest<'a> {
 
 pub enum Delta {
     Text(String),
-    Reasoning,
+    Reasoning(String),
+    ToolArgs { index: usize, name: String, progress: crate::partial::Progress },
 }
 
 #[derive(Default)]
@@ -91,6 +92,7 @@ pub struct StreamAccumulator {
     pub usage_total: Option<u64>,
     pub finish_reason: Option<String>,
     calls: BTreeMap<usize, PartialCall>,
+    last_args: Option<std::time::Instant>,
 }
 
 impl StreamAccumulator {
@@ -111,9 +113,10 @@ impl StreamAccumulator {
         let reasoning = delta["reasoning_content"].as_str().or_else(|| delta["reasoning"].as_str());
         if let Some(t) = reasoning.filter(|t| !t.is_empty()) {
             self.reasoning.push_str(t);
-            out.push(Delta::Reasoning);
+            out.push(Delta::Reasoning(t.to_string()));
         }
         if let Some(calls) = delta["tool_calls"].as_array() {
+            let mut touched = Vec::new();
             for (pos, tc) in calls.iter().enumerate() {
                 let index = tc["index"].as_u64().map(|i| i as usize).unwrap_or(pos);
                 let entry = self.calls.entry(index).or_default();
@@ -125,6 +128,17 @@ impl StreamAccumulator {
                 }
                 if let Some(a) = tc["function"]["arguments"].as_str() {
                     entry.arguments.push_str(a);
+                }
+                touched.push(index);
+            }
+            let due = self.last_args.map(|t| t.elapsed() >= std::time::Duration::from_millis(60)).unwrap_or(true);
+            if due {
+                for index in touched {
+                    let call = &self.calls[&index];
+                    if let Some(progress) = crate::partial::progress(&call.name, &call.arguments, 8) {
+                        self.last_args = Some(std::time::Instant::now());
+                        out.push(Delta::ToolArgs { index, name: call.name.clone(), progress });
+                    }
                 }
             }
         }

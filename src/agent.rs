@@ -1,5 +1,6 @@
 use crate::api::{ApiError, ChatResponse, Client, Delta};
 use crate::context::{self, ContextState};
+use crate::effort::Effort;
 use crate::message::{Message, ToolCall};
 use crate::permissions::{Action, Permissions, Verdict};
 use crate::session::{Entry, Session, Store};
@@ -23,7 +24,7 @@ pub struct Agent {
     system: String,
     tools: Vec<Value>,
     model: Option<String>,
-    effort: Option<String>,
+    effort: Effort,
     safe_len: usize,
     store: Option<Store>,
     session: Option<Session>,
@@ -35,7 +36,7 @@ impl Agent {
         client: Client,
         ws: Workspace,
         perms: Permissions,
-        effort: Option<String>,
+        effort: Effort,
         store: Option<Store>,
         sink: Sink,
     ) -> Result<Self> {
@@ -75,6 +76,21 @@ impl Agent {
         })
     }
 
+    pub fn effort(&self) -> Effort {
+        self.effort
+    }
+
+    pub fn set_effort(&mut self, effort: Effort) {
+        if self.effort != effort {
+            self.effort = effort;
+            self.persist();
+        }
+    }
+
+    pub fn session_id(&self) -> Option<String> {
+        self.session.as_ref().map(|s| s.id.clone())
+    }
+
     pub fn sink(&self) -> Sink {
         self.sink.clone()
     }
@@ -102,6 +118,7 @@ impl Agent {
         }
         let root = self.ws.root();
         let session = self.session.get_or_insert_with(|| Session::new(store, root));
+        session.effort = Some(self.effort.key().to_string());
         if let Err(e) = store.save(root, session, &self.history) {
             self.sink.info(format!("บันทึกประวัติไม่สำเร็จ: {e:#}"));
         }
@@ -110,6 +127,9 @@ impl Agent {
     pub fn resume(&mut self, id: &str) -> Result<String> {
         let store = self.store.as_ref().ok_or_else(|| anyhow!("ปิดการบันทึกประวัติอยู่"))?;
         let (session, messages) = store.load(self.ws.root(), id)?;
+        if let Some(effort) = session.effort.as_deref().and_then(Effort::parse) {
+            self.effort = effort;
+        }
         let count = messages.len();
         self.ctx.used = Some(context::estimate_tokens(&messages));
         self.ctx.compacted = 0;
@@ -118,6 +138,18 @@ impl Agent {
         let line = format!("กลับมาต่อแชต {} · {count} ข้อความ · {}", session.id, self.ctx.status_line());
         self.session = Some(session);
         Ok(line)
+    }
+
+    pub fn transcript(&self) -> Vec<(bool, String)> {
+        let mut out: Vec<(bool, String)> = self
+            .history
+            .iter()
+            .filter(|m| (m.role == "user" && !context::is_summary(m)) || (m.role == "assistant"))
+            .filter_map(|m| m.content.as_ref().filter(|c| !c.trim().is_empty()).map(|c| (m.role == "user", c.clone())))
+            .collect();
+        let skip = out.len().saturating_sub(40);
+        out.drain(..skip);
+        out
     }
 
     pub fn latest_session_id(&self) -> Option<String> {
@@ -225,16 +257,30 @@ impl Agent {
         messages.extend(self.history.iter().cloned());
         let mut thinking_shown = false;
         let mut printed = false;
+        let mut thinking_open = false;
         let mut ends_with_newline = true;
         let sink = &self.sink;
         let mut on_delta = |d: &Delta| match d {
-            Delta::Reasoning => {
+            Delta::Reasoning(t) => {
                 if !thinking_shown {
                     thinking_shown = true;
                     sink.emit(Event::Thinking);
                 }
+                thinking_open = true;
+                sink.emit(Event::Reasoning(t.clone()));
+            }
+            Delta::ToolArgs { index, name, progress } => {
+                if thinking_open {
+                    thinking_open = false;
+                    sink.emit(Event::ThinkingEnd);
+                }
+                sink.emit(Event::Writing { index: *index, label: crate::partial::label(name, progress), tail: progress.tail.clone() });
             }
             Delta::Text(t) => {
+                if thinking_open {
+                    thinking_open = false;
+                    sink.emit(Event::ThinkingEnd);
+                }
                 printed = true;
                 ends_with_newline = t.ends_with('\n');
                 sink.emit(Event::Text(t.clone()));
@@ -242,8 +288,11 @@ impl Agent {
         };
         let resp = self
             .client
-            .chat_stream(self.model.as_deref(), &messages, &self.tools, self.effort.as_deref(), &mut on_delta)
+            .chat_stream(self.model.as_deref(), &messages, &self.tools, self.effort.api(), &mut on_delta)
             .await?;
+        if thinking_open {
+            self.sink.emit(Event::ThinkingEnd);
+        }
         if printed {
             self.sink.emit(Event::TextEnd { newline: !ends_with_newline });
         }
