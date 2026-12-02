@@ -20,6 +20,10 @@ curl -fsSL https://raw.githubusercontent.com/Morpic-Design-Development/MinNixIDE
 
 สคริปต์จะดาวน์โหลดเวอร์ชันล่าสุดจาก GitHub Releases ตรวจ SHA-256 แล้วติดตั้ง `minnix` ไว้ที่ `%LOCALAPPDATA%Programsminnix` (Windows) หรือ `~/.local/bin` (macOS/Linux) เปลี่ยนโฟลเดอร์ได้ด้วย `MINNIX_INSTALL_DIR`
 
+## อัปเดต
+
+`minnix` เช็คเวอร์ชันใหม่วันละครั้งแล้วแจ้งเตือน พิมพ์ `minnix update` เพื่อดาวน์โหลด ตรวจ SHA-256 แล้วเปลี่ยนไฟล์ให้ ปิดการเช็คได้ด้วย `MINNIX_NO_UPDATE_CHECK=1` หรือรันคำสั่งติดตั้งซ้ำก็อัปเดตได้เหมือนกัน
+
 ## ติดตั้งจากซอร์ส
 
 ต้องมี [Rust](https://rustup.rs) (cargo)

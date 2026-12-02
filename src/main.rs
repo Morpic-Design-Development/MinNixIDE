@@ -8,6 +8,7 @@ mod permissions;
 mod prompt;
 mod tools;
 mod ui;
+mod update;
 
 use agent::Agent;
 use anyhow::Result;
@@ -39,11 +40,14 @@ enum Cmd {
     Logout,
     #[command(about = "แสดงบัญชีที่ล็อกอินอยู่")]
     Whoami,
+    #[command(about = "อัปเดต minnix เป็นเวอร์ชันล่าสุด")]
+    Update,
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
     ui::init();
+    update::cleanup_old_binary();
     match run(Cli::parse()).await {
         Ok(code) => code,
         Err(e) => {
@@ -58,6 +62,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Some(Cmd::Login) => auth::login().await?,
         Some(Cmd::Logout) => auth::logout().await?,
         Some(Cmd::Whoami) => auth::whoami().await?,
+        Some(Cmd::Update) => update::run().await?,
         None => return run_agent(cli).await,
     }
     Ok(ExitCode::SUCCESS)
@@ -86,6 +91,9 @@ async fn run_agent(cli: Cli) -> Result<ExitCode> {
 async fn repl(agent: &mut Agent) -> Result<()> {
     println!("MinNix · โฟลเดอร์งาน: {}", agent.root_display());
     println!("พิมพ์ /help ดูคำสั่ง, /exit ออก");
+    if let Some(notice) = update::newer_release_notice().await {
+        ui::info(&notice);
+    }
     let mut rl = rustyline::DefaultEditor::new()?;
     loop {
         let line = tokio::task::block_in_place(|| rl.readline("minnix> "));

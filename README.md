@@ -20,6 +20,10 @@ curl -fsSL https://raw.githubusercontent.com/Morpic-Design-Development/MinNixIDE
 
 The script downloads the latest release from GitHub Releases, checks its SHA-256, and installs `minnix` to `%LOCALAPPDATA%Programsminnix` (Windows) or `~/.local/bin` (macOS/Linux). Set `MINNIX_INSTALL_DIR` to change the folder.
 
+## Update
+
+`minnix` checks for a new release once a day and shows a notice. Run `minnix update` to download it, verify its SHA-256 and replace the current binary. Set `MINNIX_NO_UPDATE_CHECK=1` to turn the check off. Running the install command again also updates.
+
 ## Build from source
 
 Requires [Rust](https://rustup.rs) (cargo).
