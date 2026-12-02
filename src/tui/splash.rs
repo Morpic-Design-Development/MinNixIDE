@@ -2,13 +2,13 @@ use super::theme;
 use ratatui::{style::Style, text::{Line, Span}};
 
 const ROWS: usize = 5;
-const GAP: &str = "  ";
+const GAP: &str = " ";
 
-const M: [&str; ROWS] = ["█     █", "██   ██", "█ █ █ █", "█  █  █", "█     █"];
-const I: [&str; ROWS] = ["█", " ", "█", "█", "█"];
-const N: [&str; ROWS] = [" ", " ", "████ ", "█   █", "█   █"];
-const BIG_N: [&str; ROWS] = ["█    █", "██   █", "█ █  █", "█  █ █", "█   ██"];
-const X: [&str; ROWS] = [" ", " ", "█   █", "  █  ", "█   █"];
+const M: [&str; ROWS] = ["██▄   ▄██", "███▄ ▄███", "██ ▀█▀ ██", "██     ██", "██     ██"];
+const I: [&str; ROWS] = ["██", "  ", "██", "██", "██"];
+const N: [&str; ROWS] = ["       ", "██▀▀▀█▄", "██   ██", "██   ██", "██   ██"];
+const BIG_N: [&str; ROWS] = ["██▄    ██", "███▄   ██", "██ ▀█▄ ██", "██   ▀███", "██     ██"];
+const X: [&str; ROWS] = ["       ", "▀█▄ ▄█▀", "  ███  ", "▄█▀ ▀█▄", "▀▀   ▀▀"];
 
 fn glyph_width(g: &[&str; ROWS]) -> usize {
     g.iter().map(|r| r.chars().count()).max().unwrap_or(0)
